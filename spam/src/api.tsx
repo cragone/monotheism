@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { signEnvelope, type Fields } from "./envelope";
+import { reportNetwork, requestPersistentStorage } from "./pwa";
 import {
   createIdentity, forgetIdentity, importPhrase, loadIdentity, protectIdentity, removeProtection, signedFetch, storageState, unlockIdentity,
   type Identity,
@@ -58,11 +59,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [node, setNode] = useState<NodeInfo | null>(null);
   const [protectedKey, setProtectedKey] = useState(() => storageState() === "locked");
 
-  useEffect(() => { fetch("/api/node").then((r) => r.json()).then(setNode).catch(() => {}); }, []);
+  useEffect(() => { if (id) requestPersistentStorage(); }, [id]);
+
+  useEffect(() => { fetch("/api/node").then((r) => { reportNetwork(true); return r.json(); }).then(setNode).catch(() => reportNetwork(false)); }, []);
 
   const call = useCallback(
     async <T,>(method: string, path: string, body?: unknown): Promise<T> => {
-      const r = await signedFetch(id, method, path, body);
+      let r: Response;
+      try { r = await signedFetch(id, method, path, body); } catch (e) { reportNetwork(false); throw e; }
+      reportNetwork(true);
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j.message || `Request failed (${r.status})`);
       return j as T;
