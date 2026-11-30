@@ -1,0 +1,20 @@
+# Example single-user spam node. Put a TLS reverse proxy or a Cloudflare Tunnel
+# in front of port 8080 and set PUBLIC_URL to the public https address.
+services:
+  spam:
+    build:
+      context: .
+      dockerfile: dockerfile
+    restart: unless-stopped
+    ports:
+      - "8080:80"
+    environment:
+      PORT: "80"
+      DATA_DIR: /data
+      PUBLIC_URL: https://spam.example.com
+      OWNER_PUBKEY: ""        # your public key (Account page); empty = open node
+      # BLOCKED_HOSTS: bad.example,worse.example
+    volumes:
+      - spam-data:/data
+volumes:
+  spam-data:

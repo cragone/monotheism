@@ -35,6 +35,32 @@ CREATE TABLE IF NOT EXISTS follows (
 );
 `
 
+const fedSchema = `
+CREATE UNIQUE INDEX IF NOT EXISTS posts_uid ON posts(uid);
+CREATE INDEX IF NOT EXISTS posts_parent_uid ON posts(parent_uid);
+CREATE TABLE IF NOT EXISTS tombstones (
+  uid    TEXT PRIMARY KEY,
+  author TEXT NOT NULL,
+  ts     INTEGER NOT NULL,
+  sig    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS tombstones_author ON tombstones(author, ts);
+CREATE TABLE IF NOT EXISTS remote_cursors (
+  pubkey  TEXT PRIMARY KEY,
+  cursor  INTEGER NOT NULL DEFAULT 0,
+  last_ok INTEGER,
+  fails   INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS deliveries (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  host       TEXT NOT NULL,
+  payload    TEXT NOT NULL,
+  attempts   INTEGER NOT NULL DEFAULT 0,
+  next_at    INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+);
+`
+
 func openDB(path string) (*sql.DB, error) {
 	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)")
 	if err != nil {
@@ -44,7 +70,29 @@ func openDB(path string) (*sql.DB, error) {
 	if _, err := db.Exec(schema); err != nil {
 		return nil, err
 	}
-	if err := addColumnIfMissing(db, "users", "avatar_updated_at", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+	cols := [][3]string{
+		{"users", "avatar_updated_at", "INTEGER NOT NULL DEFAULT 0"},
+		// federation: signed profile + where the account lives
+		{"users", "home", "TEXT NOT NULL DEFAULT ''"},
+		{"users", "seq", "INTEGER NOT NULL DEFAULT 0"},
+		{"users", "pts", "INTEGER NOT NULL DEFAULT 0"},
+		{"users", "sig", "TEXT NOT NULL DEFAULT ''"},
+		{"users", "remote", "INTEGER NOT NULL DEFAULT 0"},
+		// signed posts (legacy rows keep uid NULL and stay local-only)
+		{"posts", "uid", "TEXT"},
+		{"posts", "parent_uid", "TEXT NOT NULL DEFAULT ''"},
+		{"posts", "sig", "TEXT NOT NULL DEFAULT ''"},
+		{"likes", "sig", "TEXT NOT NULL DEFAULT ''"},
+		{"likes", "ts", "INTEGER NOT NULL DEFAULT 0"},
+		{"follows", "sig", "TEXT NOT NULL DEFAULT ''"},
+		{"follows", "ts", "INTEGER NOT NULL DEFAULT 0"},
+	}
+	for _, c := range cols {
+		if err := addColumnIfMissing(db, c[0], c[1], c[2]); err != nil {
+			return nil, err
+		}
+	}
+	if _, err := db.Exec(fedSchema); err != nil {
 		return nil, err
 	}
 	return db, nil

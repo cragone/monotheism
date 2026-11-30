@@ -19,6 +19,15 @@ There is no signup, login or password.
   claiming a `@username` (first signed `PUT /api/me`) creates the profile.
 - Losing the phrase = losing the account; there is no reset.
 
+## Federation
+
+Every post, like, follow, delete and profile is an Ed25519-signed envelope
+(`server/cmd/server/envelope.go`, `src/envelope.ts`; a shared test vector keeps
+the two byte-identical). Anyone can run a node that is the home of their own
+threads, and nodes follow/reply/like across each other; see
+[SELF-HOSTING.md](SELF-HOSTING.md). Endpoints: `/.well-known/spam-node`,
+`/fed/v1/{lookup,users/{pubkey},users/{pubkey}/outbox,posts/{uid},inbox}`.
+
 ## Layout
 
 - `server/` — Go API + static file server (`cmd/server`). SQLite file at

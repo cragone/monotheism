@@ -14,11 +14,12 @@ import (
 )
 
 // Request signing (super-chat style, no sessions/passwords):
-//   X-Spam-Key: hex ed25519 public key
-//   X-Spam-Ts:  unix seconds
-//   X-Spam-Nonce: random hex, unique per request
-//   X-Spam-Sig: hex ed25519 signature over
-//               METHOD "\n" PATH?QUERY "\n" TS "\n" NONCE "\n" hex(sha256(body))
+//
+//	X-Spam-Key: hex ed25519 public key
+//	X-Spam-Ts:  unix seconds
+//	X-Spam-Nonce: random hex, unique per request
+//	X-Spam-Sig: hex ed25519 signature over
+//	            METHOD "\n" PATH?QUERY "\n" TS "\n" NONCE "\n" hex(sha256(body))
 const maxSkew = 5 * time.Minute
 
 type ctxKey struct{}

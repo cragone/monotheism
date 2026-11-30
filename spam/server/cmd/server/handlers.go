@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
@@ -15,9 +16,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strconv"
-	"strings"
 	"time"
-	"unicode/utf8"
 )
 
 type Server struct {
@@ -25,6 +24,8 @@ type Server struct {
 	limiter *limiter
 	nonces  *nonceCache
 	dataDir string
+	cfg     Config
+	fed     *http.Client
 }
 
 type User struct {
@@ -34,10 +35,15 @@ type User struct {
 	Bio         string `json:"bio"`
 	CreatedAt   int64  `json:"created_at"`
 	AvatarURL   string `json:"avatar_url,omitempty"`
+	Home        string `json:"home,omitempty"`
+	Remote      bool   `json:"remote"`
+	Signed      bool   `json:"signed"`
+	Seq         int64  `json:"seq"`
 }
 
 type Post struct {
 	ID        int64  `json:"id"`
+	UID       string `json:"uid"`
 	ParentID  *int64 `json:"parent_id"`
 	Body      string `json:"body"`
 	CreatedAt int64  `json:"created_at"`
@@ -76,32 +82,35 @@ func writeErr(w http.ResponseWriter, code int, id, msg string) {
 func (s *Server) routes(mux *http.ServeMux) {
 	api := http.NewServeMux()
 	api.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, map[string]bool{"ok": true}) })
+	api.HandleFunc("GET /api/node", s.nodeAPI)
 	api.HandleFunc("GET /api/me", s.getMe)
-	api.HandleFunc("PUT /api/me", s.putMe)
+	api.HandleFunc("POST /api/events", s.postEvent)
+	api.HandleFunc("POST /api/resolve", s.resolveHandle)
+	api.HandleFunc("POST /api/import", s.importAccount)
 	api.HandleFunc("PUT /api/me/avatar", s.putAvatar)
 	api.HandleFunc("DELETE /api/me/avatar", s.deleteAvatar)
 	api.HandleFunc("GET /api/avatar/{pubkey}", s.getAvatar)
 	api.HandleFunc("GET /api/feed", s.feed)
-	api.HandleFunc("POST /api/posts", s.createPost)
 	api.HandleFunc("GET /api/posts/{id}", s.getPost)
-	api.HandleFunc("DELETE /api/posts/{id}", s.deletePost)
-	api.HandleFunc("PUT /api/posts/{id}/like", s.like(true))
-	api.HandleFunc("DELETE /api/posts/{id}/like", s.like(false))
 	api.HandleFunc("GET /api/users/{username}", s.getUser)
-	api.HandleFunc("PUT /api/users/{username}/follow", s.follow(true))
-	api.HandleFunc("DELETE /api/users/{username}/follow", s.follow(false))
 	mux.Handle("/api/", s.withAuth(api))
+	s.fedRoutes(mux)
 }
 
 func (s *Server) userByKey(pub string) (*User, error) {
 	var u User
 	var avatarAt int64
-	err := s.db.QueryRow(`SELECT pubkey,username,display_name,bio,created_at,avatar_updated_at FROM users WHERE pubkey=?`, pub).
-		Scan(&u.Pubkey, &u.Username, &u.DisplayName, &u.Bio, &u.CreatedAt, &avatarAt)
+	var sig string
+	var remote int
+	err := s.db.QueryRow(`SELECT pubkey,username,display_name,bio,created_at,avatar_updated_at,home,seq,sig,remote FROM users WHERE pubkey=?`, pub).
+		Scan(&u.Pubkey, &u.Username, &u.DisplayName, &u.Bio, &u.CreatedAt, &avatarAt, &u.Home, &u.Seq, &sig, &remote)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
-	u.AvatarURL = avatarURL(u.Pubkey, avatarAt)
+	u.Remote, u.Signed = remote != 0, sig != ""
+	if !u.Remote { // avatars are local-only; remote users fall back to initials
+		u.AvatarURL = avatarURL(u.Pubkey, avatarAt)
+	}
 	return &u, err
 }
 
@@ -117,7 +126,7 @@ func (s *Server) requireUser(w http.ResponseWriter, r *http.Request) *User {
 		writeErr(w, 500, "db", err.Error())
 		return nil
 	}
-	if u == nil {
+	if u == nil || u.Remote {
 		writeErr(w, 403, "no_profile", "pick a username first")
 		return nil
 	}
@@ -135,58 +144,6 @@ func (s *Server) getMe(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "db", err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"pubkey": k, "user": u})
-}
-
-// putMe creates (first call) or updates the profile. Claiming a username *is*
-// the signup: the account already exists as a keypair.
-func (s *Server) putMe(w http.ResponseWriter, r *http.Request) {
-	k := authedKey(r)
-	if k == "" {
-		writeErr(w, 401, "auth_required", "sign the request with your account key")
-		return
-	}
-	var in struct{ Username, DisplayName, Bio string }
-	var raw map[string]string
-	if json.NewDecoder(r.Body).Decode(&raw) != nil {
-		writeErr(w, 400, "bad_json", "invalid json")
-		return
-	}
-	in.Username, in.DisplayName, in.Bio = strings.TrimSpace(raw["username"]), strings.TrimSpace(raw["display_name"]), strings.TrimSpace(raw["bio"])
-	if utf8.RuneCountInString(in.DisplayName) > 40 || utf8.RuneCountInString(in.Bio) > 160 {
-		writeErr(w, 400, "too_long", "display name max 40, bio max 160")
-		return
-	}
-	existing, err := s.userByKey(k)
-	if err != nil {
-		writeErr(w, 500, "db", err.Error())
-		return
-	}
-	if existing == nil {
-		if !usernameRe.MatchString(in.Username) {
-			writeErr(w, 400, "bad_username", "2-20 letters, numbers or underscores")
-			return
-		}
-		if in.DisplayName == "" {
-			in.DisplayName = in.Username
-		}
-		_, err = s.db.Exec(`INSERT INTO users(pubkey,username,display_name,bio,created_at) VALUES(?,?,?,?,?)`,
-			k, in.Username, in.DisplayName, in.Bio, time.Now().Unix())
-		if err != nil {
-			writeErr(w, 409, "username_taken", "that username is taken")
-			return
-		}
-	} else {
-		if in.DisplayName == "" {
-			in.DisplayName = existing.Username
-		}
-		_, err = s.db.Exec(`UPDATE users SET display_name=?, bio=? WHERE pubkey=?`, in.DisplayName, in.Bio, k)
-		if err != nil {
-			writeErr(w, 500, "db", err.Error())
-			return
-		}
-	}
-	u, _ := s.userByKey(k)
 	writeJSON(w, 200, map[string]any{"pubkey": k, "user": u})
 }
 
@@ -281,7 +238,7 @@ func (s *Server) getAvatar(w http.ResponseWriter, r *http.Request) {
 }
 
 const postSelect = `
-SELECT p.id, p.parent_id, p.body, p.created_at, u.pubkey, u.username, u.display_name, u.avatar_updated_at,
+SELECT p.id, COALESCE(p.uid,''), p.parent_id, p.body, p.created_at, u.pubkey, u.username, u.display_name, u.avatar_updated_at,
   (SELECT COUNT(*) FROM likes l WHERE l.post_id=p.id),
   (SELECT COUNT(*) FROM posts c WHERE c.parent_id=p.id),
   EXISTS(SELECT 1 FROM likes l WHERE l.post_id=p.id AND l.pubkey=?)
@@ -294,7 +251,7 @@ func scanPosts(rows *sql.Rows) ([]Post, error) {
 		var p Post
 		var parent sql.NullInt64
 		var avatarAt int64
-		if err := rows.Scan(&p.ID, &parent, &p.Body, &p.CreatedAt, &p.Author.Pubkey, &p.Author.Username,
+		if err := rows.Scan(&p.ID, &p.UID, &parent, &p.Body, &p.CreatedAt, &p.Author.Pubkey, &p.Author.Username,
 			&p.Author.DisplayName, &avatarAt, &p.Likes, &p.Replies, &p.Liked); err != nil {
 			return nil, err
 		}
@@ -330,7 +287,7 @@ func intParam(r *http.Request, name string, def int64) int64 {
 func (s *Server) feed(w http.ResponseWriter, r *http.Request) {
 	viewer := authedKey(r)
 	before := intParam(r, "before", 1<<62)
-	q := postSelect + `WHERE p.parent_id IS NULL AND p.id < ? `
+	q := postSelect + `WHERE p.parent_id IS NULL AND p.parent_uid='' AND p.id < ? `
 	args := []any{viewer, before}
 	if r.URL.Query().Get("tab") == "following" {
 		if viewer == "" {
@@ -352,46 +309,6 @@ func (s *Server) feed(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, ps)
-}
-
-func (s *Server) createPost(w http.ResponseWriter, r *http.Request) {
-	u := s.requireUser(w, r)
-	if u == nil {
-		return
-	}
-	var in struct {
-		Body     string `json:"body"`
-		ParentID *int64 `json:"parent_id"`
-	}
-	if json.NewDecoder(r.Body).Decode(&in) != nil {
-		writeErr(w, 400, "bad_json", "invalid json")
-		return
-	}
-	in.Body = strings.TrimSpace(in.Body)
-	if in.Body == "" || utf8.RuneCountInString(in.Body) > 500 {
-		writeErr(w, 400, "bad_body", "posts are 1-500 characters")
-		return
-	}
-	if !s.limiter.allow(u.Pubkey, 12, time.Minute) {
-		writeErr(w, 429, "slow_down", "easy on the spam")
-		return
-	}
-	if in.ParentID != nil {
-		var x int64
-		if s.db.QueryRow(`SELECT id FROM posts WHERE id=?`, *in.ParentID).Scan(&x) != nil {
-			writeErr(w, 404, "no_parent", "post you're replying to doesn't exist")
-			return
-		}
-	}
-	res, err := s.db.Exec(`INSERT INTO posts(author,parent_id,body,created_at) VALUES(?,?,?,?)`,
-		u.Pubkey, in.ParentID, in.Body, time.Now().Unix())
-	if err != nil {
-		writeErr(w, 500, "db", err.Error())
-		return
-	}
-	id, _ := res.LastInsertId()
-	p, _ := s.postByID(id, u.Pubkey)
-	writeJSON(w, 201, p)
 }
 
 // getPost returns the post, its ancestor chain, and direct+nested replies (flat, oldest first).
@@ -420,7 +337,13 @@ func (s *Server) getPost(w http.ResponseWriter, r *http.Request) {
 		ancestors = append([]Post{*parent}, ancestors...)
 		cur = parent
 	}
-	rows, err := s.db.Query(postSelect+`WHERE p.parent_id=? ORDER BY p.id ASC LIMIT 200`, viewer, id)
+	stale := false
+	if home := s.remoteHomeOfPost(p.UID); p.UID != "" && home != "" && s.cfg.Federation {
+		ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
+		stale = s.refreshThread(ctx, p.UID, home) != nil
+		cancel()
+	}
+	rows, err := s.db.Query(postSelect+`WHERE p.parent_id=? ORDER BY p.created_at ASC, p.id ASC LIMIT 200`, viewer, id)
 	if err != nil {
 		writeErr(w, 500, "db", err.Error())
 		return
@@ -430,68 +353,30 @@ func (s *Server) getPost(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "db", err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"post": p, "ancestors": ancestors, "replies": replies})
-}
-
-func (s *Server) deletePost(w http.ResponseWriter, r *http.Request) {
-	u := s.requireUser(w, r)
-	if u == nil {
-		return
-	}
-	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	res, err := s.db.Exec(`DELETE FROM posts WHERE id=? AND author=?`, id, u.Pubkey)
-	if err != nil {
-		writeErr(w, 500, "db", err.Error())
-		return
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		writeErr(w, 404, "not_found", "no such post of yours")
-		return
-	}
-	writeJSON(w, 200, map[string]bool{"ok": true})
-}
-
-func (s *Server) like(on bool) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		u := s.requireUser(w, r)
-		if u == nil {
-			return
-		}
-		id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
-		var err error
-		if on {
-			_, err = s.db.Exec(`INSERT OR IGNORE INTO likes(post_id,pubkey) VALUES(?,?)`, id, u.Pubkey)
-		} else {
-			_, err = s.db.Exec(`DELETE FROM likes WHERE post_id=? AND pubkey=?`, id, u.Pubkey)
-		}
-		if err != nil {
-			writeErr(w, 404, "not_found", "no such post")
-			return
-		}
-		p, _ := s.postByID(id, u.Pubkey)
-		writeJSON(w, 200, p)
-	}
+	writeJSON(w, 200, map[string]any{"post": p, "ancestors": ancestors, "replies": replies, "stale": stale})
 }
 
 func (s *Server) getUser(w http.ResponseWriter, r *http.Request) {
 	viewer := authedKey(r)
-	var u User
-	var avatarAt int64
-	err := s.db.QueryRow(`SELECT pubkey,username,display_name,bio,created_at,avatar_updated_at FROM users WHERE username=?`, r.PathValue("username")).
-		Scan(&u.Pubkey, &u.Username, &u.DisplayName, &u.Bio, &u.CreatedAt, &avatarAt)
-	if err != nil {
+	var pub string
+	if s.db.QueryRow(`SELECT pubkey FROM users WHERE username=?`, r.PathValue("username")).Scan(&pub) != nil {
 		writeErr(w, 404, "not_found", "no such user")
 		return
 	}
-	u.AvatarURL = avatarURL(u.Pubkey, avatarAt)
+	up, err := s.userByKey(pub)
+	if err != nil || up == nil {
+		writeErr(w, 404, "not_found", "no such user")
+		return
+	}
+	u := *up
 	var followers, following, isFollowing int
 	s.db.QueryRow(`SELECT COUNT(*) FROM follows WHERE followee=?`, u.Pubkey).Scan(&followers)
 	s.db.QueryRow(`SELECT COUNT(*) FROM follows WHERE follower=?`, u.Pubkey).Scan(&following)
 	s.db.QueryRow(`SELECT COUNT(*) FROM follows WHERE follower=? AND followee=?`, viewer, u.Pubkey).Scan(&isFollowing)
 	before := intParam(r, "before", 1<<62)
-	cond := `p.parent_id IS NULL`
+	cond := `(p.parent_id IS NULL AND p.parent_uid='')`
 	if r.URL.Query().Get("tab") == "replies" {
-		cond = `p.parent_id IS NOT NULL`
+		cond = `(p.parent_id IS NOT NULL OR p.parent_uid<>'')`
 	}
 	rows, err := s.db.Query(postSelect+`WHERE p.author=? AND `+cond+` AND p.id < ? ORDER BY p.id DESC LIMIT 30`, viewer, u.Pubkey, before)
 	if err != nil {
@@ -507,28 +392,4 @@ func (s *Server) getUser(w http.ResponseWriter, r *http.Request) {
 		"user": u, "followers": followers, "following": following,
 		"is_following": isFollowing > 0, "is_me": viewer == u.Pubkey, "posts": ps,
 	})
-}
-
-func (s *Server) follow(on bool) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		u := s.requireUser(w, r)
-		if u == nil {
-			return
-		}
-		var target string
-		if s.db.QueryRow(`SELECT pubkey FROM users WHERE username=?`, r.PathValue("username")).Scan(&target) != nil {
-			writeErr(w, 404, "not_found", "no such user")
-			return
-		}
-		if target == u.Pubkey {
-			writeErr(w, 400, "self", "can't follow yourself")
-			return
-		}
-		if on {
-			s.db.Exec(`INSERT OR IGNORE INTO follows(follower,followee) VALUES(?,?)`, u.Pubkey, target)
-		} else {
-			s.db.Exec(`DELETE FROM follows WHERE follower=? AND followee=?`, u.Pubkey, target)
-		}
-		writeJSON(w, 200, map[string]bool{"is_following": on})
-	}
 }
