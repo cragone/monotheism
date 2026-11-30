@@ -1,9 +1,18 @@
 package main
 
 import (
+	"bytes"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"image"
+	_ "image/jpeg"
+	_ "image/png"
+	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -15,6 +24,7 @@ type Server struct {
 	db      *sql.DB
 	limiter *limiter
 	nonces  *nonceCache
+	dataDir string
 }
 
 type User struct {
@@ -23,6 +33,7 @@ type User struct {
 	DisplayName string `json:"display_name"`
 	Bio         string `json:"bio"`
 	CreatedAt   int64  `json:"created_at"`
+	AvatarURL   string `json:"avatar_url,omitempty"`
 }
 
 type Post struct {
@@ -34,10 +45,20 @@ type Post struct {
 		Pubkey      string `json:"pubkey"`
 		Username    string `json:"username"`
 		DisplayName string `json:"display_name"`
+		AvatarURL   string `json:"avatar_url,omitempty"`
 	} `json:"author"`
 	Likes   int  `json:"likes"`
 	Replies int  `json:"replies"`
 	Liked   bool `json:"liked"`
+}
+
+var pubkeyRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+func avatarURL(pubkey string, avatarAt int64) string {
+	if avatarAt <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("/api/avatar/%s?v=%d", pubkey, avatarAt)
 }
 
 var usernameRe = regexp.MustCompile(`^[A-Za-z0-9_]{2,20}$`)
@@ -57,6 +78,9 @@ func (s *Server) routes(mux *http.ServeMux) {
 	api.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, map[string]bool{"ok": true}) })
 	api.HandleFunc("GET /api/me", s.getMe)
 	api.HandleFunc("PUT /api/me", s.putMe)
+	api.HandleFunc("PUT /api/me/avatar", s.putAvatar)
+	api.HandleFunc("DELETE /api/me/avatar", s.deleteAvatar)
+	api.HandleFunc("GET /api/avatar/{pubkey}", s.getAvatar)
 	api.HandleFunc("GET /api/feed", s.feed)
 	api.HandleFunc("POST /api/posts", s.createPost)
 	api.HandleFunc("GET /api/posts/{id}", s.getPost)
@@ -71,11 +95,13 @@ func (s *Server) routes(mux *http.ServeMux) {
 
 func (s *Server) userByKey(pub string) (*User, error) {
 	var u User
-	err := s.db.QueryRow(`SELECT pubkey,username,display_name,bio,created_at FROM users WHERE pubkey=?`, pub).
-		Scan(&u.Pubkey, &u.Username, &u.DisplayName, &u.Bio, &u.CreatedAt)
+	var avatarAt int64
+	err := s.db.QueryRow(`SELECT pubkey,username,display_name,bio,created_at,avatar_updated_at FROM users WHERE pubkey=?`, pub).
+		Scan(&u.Pubkey, &u.Username, &u.DisplayName, &u.Bio, &u.CreatedAt, &avatarAt)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
+	u.AvatarURL = avatarURL(u.Pubkey, avatarAt)
 	return &u, err
 }
 
@@ -164,8 +190,98 @@ func (s *Server) putMe(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"pubkey": k, "user": u})
 }
 
+// A client-resized 256px JPEG is typically 10-40KB, so these are a generous
+// but still-tight ceiling, well inside the 192KB withAuth body cap (auth.go)
+// that bounds the whole signed request.
+const maxAvatarB64 = 160_000 // ~120KB decoded
+const maxAvatarBytes = 120 << 10
+const maxAvatarPixels = 1024 // per dimension; client sends <=256px
+
+func (s *Server) avatarPath(pubkey string) string {
+	return filepath.Join(s.dataDir, "avatars", pubkey+".jpg")
+}
+
+// putAvatar accepts a base64-encoded JPEG/PNG in a normal signed JSON body
+// (the client resizes images client-side before sending), validates it's a
+// real, reasonably-sized image, and stores the decoded bytes as-is.
+func (s *Server) putAvatar(w http.ResponseWriter, r *http.Request) {
+	u := s.requireUser(w, r)
+	if u == nil {
+		return
+	}
+	var in struct{ Image string }
+	if json.NewDecoder(r.Body).Decode(&in) != nil {
+		writeErr(w, 400, "bad_json", "invalid json")
+		return
+	}
+	if in.Image == "" || len(in.Image) > maxAvatarB64 {
+		writeErr(w, 400, "bad_image", "image missing or too large")
+		return
+	}
+	decoded, err := base64.StdEncoding.DecodeString(in.Image)
+	if err != nil || len(decoded) > maxAvatarBytes {
+		writeErr(w, 400, "bad_image", "image missing or too large")
+		return
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(decoded))
+	if err != nil {
+		writeErr(w, 400, "bad_image", "couldn't decode image")
+		return
+	}
+	if cfg.Width > maxAvatarPixels || cfg.Height > maxAvatarPixels {
+		writeErr(w, 400, "image_too_large", "image dimensions too large")
+		return
+	}
+	if err := os.WriteFile(s.avatarPath(u.Pubkey), decoded, 0o644); err != nil {
+		writeErr(w, 500, "io", err.Error())
+		return
+	}
+	if _, err := s.db.Exec(`UPDATE users SET avatar_updated_at=? WHERE pubkey=?`, time.Now().Unix(), u.Pubkey); err != nil {
+		writeErr(w, 500, "db", err.Error())
+		return
+	}
+	nu, _ := s.userByKey(u.Pubkey)
+	writeJSON(w, 200, map[string]any{"pubkey": u.Pubkey, "user": nu})
+}
+
+func (s *Server) deleteAvatar(w http.ResponseWriter, r *http.Request) {
+	u := s.requireUser(w, r)
+	if u == nil {
+		return
+	}
+	if err := os.Remove(s.avatarPath(u.Pubkey)); err != nil && !os.IsNotExist(err) {
+		writeErr(w, 500, "io", err.Error())
+		return
+	}
+	if _, err := s.db.Exec(`UPDATE users SET avatar_updated_at=0 WHERE pubkey=?`, u.Pubkey); err != nil {
+		writeErr(w, 500, "db", err.Error())
+		return
+	}
+	nu, _ := s.userByKey(u.Pubkey)
+	writeJSON(w, 200, map[string]any{"pubkey": u.Pubkey, "user": nu})
+}
+
+// getAvatar is public and unsigned: an <img src> can't send the custom
+// signing headers, and withAuth already passes unsigned requests through.
+func (s *Server) getAvatar(w http.ResponseWriter, r *http.Request) {
+	pubkey := r.PathValue("pubkey")
+	if !pubkeyRe.MatchString(pubkey) {
+		writeErr(w, 400, "bad_pubkey", "malformed pubkey")
+		return
+	}
+	f, err := os.Open(s.avatarPath(pubkey))
+	if err != nil {
+		writeErr(w, 404, "not_found", "no avatar")
+		return
+	}
+	defer f.Close()
+	w.Header().Set("Content-Type", "image/jpeg")
+	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	io.Copy(w, f)
+}
+
 const postSelect = `
-SELECT p.id, p.parent_id, p.body, p.created_at, u.pubkey, u.username, u.display_name,
+SELECT p.id, p.parent_id, p.body, p.created_at, u.pubkey, u.username, u.display_name, u.avatar_updated_at,
   (SELECT COUNT(*) FROM likes l WHERE l.post_id=p.id),
   (SELECT COUNT(*) FROM posts c WHERE c.parent_id=p.id),
   EXISTS(SELECT 1 FROM likes l WHERE l.post_id=p.id AND l.pubkey=?)
@@ -177,13 +293,15 @@ func scanPosts(rows *sql.Rows) ([]Post, error) {
 	for rows.Next() {
 		var p Post
 		var parent sql.NullInt64
+		var avatarAt int64
 		if err := rows.Scan(&p.ID, &parent, &p.Body, &p.CreatedAt, &p.Author.Pubkey, &p.Author.Username,
-			&p.Author.DisplayName, &p.Likes, &p.Replies, &p.Liked); err != nil {
+			&p.Author.DisplayName, &avatarAt, &p.Likes, &p.Replies, &p.Liked); err != nil {
 			return nil, err
 		}
 		if parent.Valid {
 			p.ParentID = &parent.Int64
 		}
+		p.Author.AvatarURL = avatarURL(p.Author.Pubkey, avatarAt)
 		out = append(out, p)
 	}
 	return out, rows.Err()
@@ -358,12 +476,14 @@ func (s *Server) like(on bool) http.HandlerFunc {
 func (s *Server) getUser(w http.ResponseWriter, r *http.Request) {
 	viewer := authedKey(r)
 	var u User
-	err := s.db.QueryRow(`SELECT pubkey,username,display_name,bio,created_at FROM users WHERE username=?`, r.PathValue("username")).
-		Scan(&u.Pubkey, &u.Username, &u.DisplayName, &u.Bio, &u.CreatedAt)
+	var avatarAt int64
+	err := s.db.QueryRow(`SELECT pubkey,username,display_name,bio,created_at,avatar_updated_at FROM users WHERE username=?`, r.PathValue("username")).
+		Scan(&u.Pubkey, &u.Username, &u.DisplayName, &u.Bio, &u.CreatedAt, &avatarAt)
 	if err != nil {
 		writeErr(w, 404, "not_found", "no such user")
 		return
 	}
+	u.AvatarURL = avatarURL(u.Pubkey, avatarAt)
 	var followers, following, isFollowing int
 	s.db.QueryRow(`SELECT COUNT(*) FROM follows WHERE followee=?`, u.Pubkey).Scan(&followers)
 	s.db.QueryRow(`SELECT COUNT(*) FROM follows WHERE follower=?`, u.Pubkey).Scan(&following)

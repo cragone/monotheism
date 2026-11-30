@@ -44,5 +44,33 @@ func openDB(path string) (*sql.DB, error) {
 	if _, err := db.Exec(schema); err != nil {
 		return nil, err
 	}
+	if err := addColumnIfMissing(db, "users", "avatar_updated_at", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return nil, err
+	}
 	return db, nil
+}
+
+// addColumnIfMissing adds col to table if it isn't already there. SQLite has
+// no ADD COLUMN IF NOT EXISTS, and this schema has no migration framework, so
+// this keeps startup idempotent the same way the CREATE TABLE statements are.
+func addColumnIfMissing(db *sql.DB, table, col, decl string) error {
+	rows, err := db.Query(`SELECT name FROM pragma_table_info(?)`, table)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return err
+		}
+		if name == col {
+			return rows.Err()
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	_, err = db.Exec(`ALTER TABLE ` + table + ` ADD COLUMN ` + col + ` ` + decl)
+	return err
 }
