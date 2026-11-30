@@ -30,6 +30,8 @@ const stop = (name) => procs[name]?.kill();
 
 const realFetch = globalThis.fetch;
 let base = "";
+// the client signs requests for location.host; in Node we point that at the node under test
+Object.defineProperty(globalThis, "location", { get: () => ({ host: base }), configurable: true });
 globalThis.fetch = (u, o) => realFetch(String(u).startsWith("/") ? `http://${base}${u}` : u, o);
 
 function person(n) {
@@ -63,6 +65,19 @@ try {
   const charlie = person(1), aidan = person(2), mallory = person(3);
   ok(await act(A, charlie, { type: "profile", username: "charlie", display_name: "Charlie", bio: "", home: A, seq: Date.now() }), "charlie profile");
   ok(await act(B, aidan, { type: "profile", username: "aidan", display_name: "Aidan", bio: "self-hosted", home: B, seq: Date.now() }), "aidan profile");
+
+  // a request signed for node A can't be replayed against node B (signature is bound to the host)
+  {
+    base = A;
+    let captured;
+    const saved = globalThis.fetch;
+    globalThis.fetch = async (u, o) => { captured = { u, o }; return new Response("{}"); };
+    await signedFetch(charlie, "GET", "/api/me");
+    globalThis.fetch = saved;
+    const replay = await realFetch(`http://${B}/api/me`, { headers: captured.o.headers });
+    assert.equal(replay.status, 401, "cross-node replay must be rejected");
+    console.log("ok  requests are bound to their node (cross-node replay rejected)");
+  }
 
   // a profile claiming the wrong home is refused
   const bad = await act(A, mallory, { type: "profile", username: "mal", display_name: "Mal", bio: "", home: "evil.example", seq: Date.now() });

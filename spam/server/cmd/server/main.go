@@ -57,5 +57,5 @@ func main() {
 
 	addr := ":" + env("PORT", "8080")
 	log.Printf("spam listening on %s", addr)
-	log.Fatal(http.ListenAndServe(addr, mux))
+	log.Fatal(http.ListenAndServe(addr, securityHeaders(mux)))
 }

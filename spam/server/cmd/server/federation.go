@@ -210,13 +210,21 @@ func (s *Server) tombstonedAny(uid string) bool {
 	return s.db.QueryRow(`SELECT uid FROM tombstones WHERE uid=?`, uid).Scan(&x) == nil
 }
 
-func clientIP(r *http.Request) string {
-	for _, h := range []string{"CF-Connecting-IP", "X-Forwarded-For"} {
-		if v := strings.TrimSpace(strings.Split(r.Header.Get(h), ",")[0]); v != "" {
-			return v
+// clientIP is the caller's address for rate limiting. Forwarding headers are
+// only believed when TRUSTED_PROXY=1; otherwise anyone could spoof them to
+// dodge limits.
+func (s *Server) clientIP(r *http.Request) string {
+	if s.cfg.TrustProxy {
+		for _, h := range []string{"CF-Connecting-IP", "X-Forwarded-For"} {
+			if v := strings.TrimSpace(strings.Split(r.Header.Get(h), ",")[0]); v != "" {
+				return v
+			}
 		}
 	}
-	host, _, _ := net.SplitHostPort(r.RemoteAddr)
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
 	return host
 }
 
@@ -225,7 +233,7 @@ func clientIP(r *http.Request) string {
 // that concern us: replies/likes on our users' posts, follows of our users,
 // and anything by remote users our users follow.
 func (s *Server) fedInbox(w http.ResponseWriter, r *http.Request) {
-	if !s.limiter.allow("inbox:"+clientIP(r), 120, time.Minute) {
+	if !s.limiter.allow("inbox:"+s.clientIP(r), 120, time.Minute) {
 		writeErr(w, 429, "slow_down", "too many deliveries")
 		return
 	}
@@ -298,6 +306,9 @@ func (s *Server) ingestEvent(e *Envelope) *apiErr {
 	if !s.limiter.allow("ev:"+e.Author, 240, time.Minute) {
 		return ae(429, "slow_down", "author is sending too much")
 	}
+	if s.cfg.BlockedKeys[e.Author] {
+		return ae(403, "blocked", "author is blocked")
+	}
 	u, err := s.userByKey(e.Author)
 	if err != nil || u == nil {
 		return ae(400, "unknown_author", "author profile unknown")
@@ -323,7 +334,7 @@ func (s *Server) ingestEvent(e *Envelope) *apiErr {
 // it claims. We fetch the profile from that home node, which is the authority
 // for its own namespace, and store what the home node serves.
 func (s *Server) learnProfile(ctx context.Context, p *Envelope) error {
-	if p.Type != "profile" || p.Verify() != nil {
+	if p.Type != "profile" || p.Verify() != nil || s.cfg.BlockedKeys[p.Author] {
 		return errEnv
 	}
 	if ex, _ := s.userByKey(p.Author); ex != nil && ex.Seq >= p.Seq {
