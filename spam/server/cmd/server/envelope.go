@@ -86,7 +86,7 @@ func (e *Envelope) Verify() error {
 		if n < 1 || n > 500 || (e.Target != "" && !isHex(e.Target, 64)) {
 			return errEnv
 		}
-	case "like", "unlike", "delete":
+	case "like", "unlike", "dislike", "undislike", "delete":
 		if !isHex(e.Target, 64) || e.Body != "" {
 			return errEnv
 		}

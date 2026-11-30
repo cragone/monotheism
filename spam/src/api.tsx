@@ -9,7 +9,7 @@ import {
 export type Author = { pubkey: string; username: string; display_name: string; avatar_url?: string };
 export type Post = {
   id: number; uid: string; parent_id: number | null; body: string; created_at: number;
-  author: Author; likes: number; replies: number; liked: boolean;
+  author: Author; likes: number; dislikes: number; replies: number; liked: boolean; disliked: boolean;
 };
 export type User = { pubkey: string; username: string; display_name: string; bio: string; created_at: number; avatar_url?: string; home?: string; remote?: boolean; signed?: boolean; seq?: number };
 export type NodeInfo = { host: string; federation: boolean; single_user: boolean };

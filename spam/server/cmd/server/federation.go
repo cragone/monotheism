@@ -102,6 +102,16 @@ func (s *Server) eventsFor(pub string, after int64) []Envelope {
 		}
 		rows.Close()
 	}
+	if rows, err := s.db.Query(`SELECT p.uid,d.ts,d.sig FROM dislikes d JOIN posts p ON p.id=d.post_id
+		WHERE d.pubkey=? AND d.sig<>'' AND p.uid IS NOT NULL AND d.ts>=? ORDER BY d.ts LIMIT ?`, pub, after, outboxPage); err == nil {
+		for rows.Next() {
+			e := Envelope{Type: "dislike", Author: pub}
+			if rows.Scan(&e.Target, &e.TS, &e.Sig) == nil {
+				evs = append(evs, e)
+			}
+		}
+		rows.Close()
+	}
 	if rows, err := s.db.Query(`SELECT followee,ts,sig FROM follows WHERE follower=? AND sig<>'' AND ts>=? ORDER BY ts LIMIT ?`, pub, after, outboxPage); err == nil {
 		for rows.Next() {
 			e := Envelope{Type: "follow", Author: pub}
@@ -286,7 +296,7 @@ func (s *Server) inboxWanted(e *Envelope) bool {
 	switch e.Type {
 	case "post":
 		return (e.Target != "" && s.postHostedHere(e.Target)) || s.authorFollowedLocally(e.Author)
-	case "like", "unlike":
+	case "like", "unlike", "dislike", "undislike":
 		return s.postHostedHere(e.Target) || s.authorFollowedLocally(e.Author)
 	case "delete":
 		return s.exists(`SELECT 1 FROM posts WHERE uid=? AND author=?`, e.Target, e.Author)
@@ -322,6 +332,8 @@ func (s *Server) ingestEvent(e *Envelope) *apiErr {
 		return aerr
 	case "like", "unlike":
 		return s.storeLike(e, e.Type == "like")
+	case "dislike", "undislike":
+		return s.storeDislike(e, e.Type == "dislike")
 	case "delete":
 		return s.storeDelete(e)
 	case "follow", "unfollow":
@@ -495,7 +507,7 @@ func (s *Server) routeOut(e *Envelope) {
 		if e.Target != "" {
 			host = s.remoteHomeOfPost(e.Target)
 		}
-	case "like", "unlike":
+	case "like", "unlike", "dislike", "undislike":
 		host = s.remoteHomeOfPost(e.Target)
 	case "follow", "unfollow":
 		host = s.remoteHomeOfUser(e.Target)
@@ -662,6 +674,8 @@ func (s *Server) importAccount(w http.ResponseWriter, r *http.Request) {
 				_, aerr = s.storePost(e, true)
 			case "like":
 				aerr = s.storeLike(e, true)
+			case "dislike":
+				aerr = s.storeDislike(e, true)
 			case "follow":
 				aerr = s.storeFollow(e, true)
 			case "delete":
