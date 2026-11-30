@@ -39,7 +39,7 @@ struct App {
     conns: Arc<Mutex<HashMap<u32, Sender<String>>>>,
     next_id: Arc<AtomicU32>,
     max_players: usize,
-    /// where the tribe service listens inside the cluster, and the secret shared with it
+    /// the tribe service's base URL (a different cluster, reached over HTTPS), and the secret shared with it
     tribe_addr: String,
     token: String,
 }
@@ -173,20 +173,23 @@ impl App {
     }
 }
 
-/// a minimal HTTP/1.1 POST over a plain TCP connection: the tribe service is inside the cluster
+/// POST to the tribe service, which now lives on a different cluster reached over the public
+/// internet (TLS), not a same-cluster pod
 async fn post_json(addr: &str, path: &str, token: &str, body: &str) -> Result<String, String> {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let work = async {
-        let mut s = tokio::net::TcpStream::connect(addr).await.map_err(|e| e.to_string())?;
-        let req = format!("POST {path} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nX-Evo-Token: {token}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
-        s.write_all(req.as_bytes()).await.map_err(|e| e.to_string())?;
-        let mut buf = Vec::new();
-        s.read_to_end(&mut buf).await.map_err(|e| e.to_string())?;
-        let text = String::from_utf8_lossy(&buf).to_string();
-        if !text.starts_with("HTTP/1.1 200") {
-            return Err(text.lines().next().unwrap_or("no response").to_string());
+        let client = reqwest::Client::new();
+        let resp = client
+            .post(format!("{addr}{path}"))
+            .header("Content-Type", "application/json")
+            .header("X-Evo-Token", token)
+            .body(body.to_string())
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        if !resp.status().is_success() {
+            return Err(resp.status().to_string());
         }
-        Ok(text.split("\r\n\r\n").nth(1).unwrap_or("").to_string())
+        resp.text().await.map_err(|e| e.to_string())
     };
     tokio::time::timeout(Duration::from_secs(4), work).await.map_err(|_| "timed out".to_string())?
 }
@@ -256,7 +259,7 @@ async fn main() {
         sim: Arc::new(Mutex::new(Sim::new())),
         conns: Arc::default(),
         next_id: Arc::default(),
-        tribe_addr: std::env::var("TRIBE_ADDR").unwrap_or_else(|_| "127.0.0.1:4200".into()),
+        tribe_addr: std::env::var("TRIBE_ADDR").unwrap_or_else(|_| "http://127.0.0.1:4200".into()),
         token: std::env::var("INTERNAL_TOKEN").unwrap_or_default(),
         max_players: std::env::var("MAX_PLAYERS").ok().and_then(|v| v.parse().ok()).unwrap_or(DEFAULT_MAX_PLAYERS),
     };
@@ -281,21 +284,31 @@ mod tests {
         tokio::spawn(async move {
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
             let (mut s, _) = listener.accept().await.unwrap();
-            let mut buf = vec![0u8; 4096];
-            let n = s.read(&mut buf).await.unwrap();
-            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            // reqwest may split the request across more than one TCP write (headers, then body),
+            // so keep reading until the connection goes quiet rather than assuming one read() has it all
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                match tokio::time::timeout(Duration::from_millis(200), s.read(&mut chunk)).await {
+                    Ok(Ok(0)) | Err(_) => break,
+                    Ok(Ok(n)) => buf.extend_from_slice(&chunk[..n]),
+                    Ok(Err(_)) => break,
+                }
+            }
+            let req = String::from_utf8_lossy(&buf).to_string();
             assert!(req.starts_with("POST /internal/handoff HTTP/1.1"));
-            assert!(req.contains("X-Evo-Token: secret") && req.ends_with("{\"a\":1}"));
+            // reqwest sends header names lowercased; HTTP header names are case-insensitive anyway
+            assert!(req.to_lowercase().contains("x-evo-token: secret") && req.ends_with("{\"a\":1}"));
             let body = "{\"ticket\":\"abc123\"}";
             let resp = format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
             s.write_all(resp.as_bytes()).await.unwrap();
         });
-        let r = post_json(&addr, "/internal/handoff", "secret", "{\"a\":1}").await.unwrap();
+        let r = post_json(&format!("http://{addr}"), "/internal/handoff", "secret", "{\"a\":1}").await.unwrap();
         assert_eq!(serde_json::from_str::<Value>(&r).unwrap()["ticket"], "abc123");
     }
 
     #[tokio::test]
     async fn post_json_fails_cleanly_when_the_tribes_are_down() {
-        assert!(post_json("127.0.0.1:1", "/internal/handoff", "", "{}").await.is_err());
+        assert!(post_json("http://127.0.0.1:1", "/internal/handoff", "", "{}").await.is_err());
     }
 }

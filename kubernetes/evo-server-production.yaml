@@ -27,15 +27,16 @@ spec:
           ports:
             - containerPort: 80
           env:
-            # where players go once their land species becomes a tribe
+            # where players go once their land species becomes a tribe: the tribe server runs on
+            # the bw-server's own cluster now, reached over HTTPS through its Cloudflare Tunnel,
+            # not in-cluster ClusterIP DNS
             - name: TRIBE_ADDR
-              value: prod-evo-tribe-service:80
+              value: https://evo-tribe.charlesragone.com
             - name: INTERNAL_TOKEN
               valueFrom:
                 secretKeyRef:
                   name: evo-internal
                   key: token
-                  optional: true
           readinessProbe:
             httpGet:
               path: /api/health

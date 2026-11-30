@@ -31,11 +31,25 @@ impl Net {
         Net::connect_to("/ws", join).await
     }
 
-    /// join `path` on this host (the animal world at /ws, the tribes at /tribe/ws)
+    /// join `path` on this host (the animal world at /ws)
     pub async fn connect_to(path: &str, join: serde_json::Value) -> Result<(Net, Welcome), String> {
+        let host = window().location().host().unwrap_or_default();
+        Net::connect_to_host(&host, path, join).await
+    }
+
+    /// join the tribal stage: in production the tribe server has its own host
+    /// (evo-tribe.charlesragone.com) rather than living behind evo.charlesragone.com/tribe; locally
+    /// Trunk proxies /tribe/ws on the same origin as everything else, so leave that case alone
+    pub async fn connect_tribe(join: serde_json::Value) -> Result<(Net, Welcome), String> {
+        let host = window().location().host().unwrap_or_default();
+        let tribe_host = if host == "evo.charlesragone.com" { "evo-tribe.charlesragone.com".to_string() } else { host };
+        Net::connect_to_host(&tribe_host, "/tribe/ws", join).await
+    }
+
+    async fn connect_to_host(host: &str, path: &str, join: serde_json::Value) -> Result<(Net, Welcome), String> {
         let loc = window().location();
         let proto = if loc.protocol().unwrap_or_default() == "https:" { "wss" } else { "ws" };
-        let url = format!("{proto}://{}{path}", loc.host().unwrap_or_default());
+        let url = format!("{proto}://{host}{path}");
         let ws = WebSocket::new(&url).map_err(|_| "Can't reach the server".to_string())?;
         let inbox: Rc<RefCell<VecDeque<serde_json::Value>>> = Rc::default();
         let closed = Rc::new(StdCell::new(false));

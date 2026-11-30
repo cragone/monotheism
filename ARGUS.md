@@ -17,7 +17,7 @@ Its agent (`argus-agent`) ships logs from **both** clusters this repo deploys to
 
 | `cluster` label | Where the agent runs | Covers |
 |---|---|---|
-| `bw-server` | Host-level systemd on the bw-server itself (same NixOS module, `agent.mode = "kubernetes"`, reading `/var/log/pods` directly since that host is the k3s node) | vecna's single-node k3s cluster |
+| `bw-server` | Host-level systemd on the bw-server itself (same NixOS module, `agent.mode = "kubernetes"`, reading `/var/log/pods` directly since that host is the k3s node) | the bw-server's single-node k3s cluster |
 | `azure` | A DaemonSet inside the Azure cluster (`kubernetes/argus-agent-production.yaml`, namespace `argus`) | the Azure VM cluster that hosts everything else |
 
 ## Service whitelist (`allowed_labels`)
@@ -33,6 +33,7 @@ a new `kubernetes/*-production.yaml` Deployment is added to either cluster.
 | source dir | Deployment (→ `service` label) |
 |---|---|
 | `vecna/` | `prod-vecna` |
+| `evo/tribe` | `prod-evo-tribe` |
 
 **`azure` key** — scoped to:
 | source dir | Deployment (→ `service` label) |
@@ -44,7 +45,6 @@ a new `kubernetes/*-production.yaml` Deployment is added to either cluster.
 | `honeypot/` | `prod-honeypot` |
 | `evo/client` | `prod-evo-client` |
 | `evo/server` | `prod-evo-server` |
-| `evo/tribe` | `prod-evo-tribe` |
 | `leo/` | `prod-leo-services` |
 | `biology/` (bio/chem tutoring site, deployed by `production_bio_chem.yml`) | `prod-eileen-services` |
 

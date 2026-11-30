@@ -1,0 +1,21 @@
+# Traefik route for evo-tribe.charlesragone.com, reached via a Cloudflare Tunnel on the bw-server
+# host (see VECNA.md) rather than the main cloud cluster's ingress IP. No BasicAuth: this is a
+# game backend the evo client and the Azure-hosted evo-server both talk to, not a home-control UI.
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: evo-tribe-web
+  namespace: default
+spec:
+  # "web" (plain HTTP, :80), not "websecure": the Cloudflare Tunnel terminates TLS at Cloudflare's
+  # edge and talks to this node over loopback-only HTTP, so Traefik needs no cert of its own here
+  # — same as vecna's and gear-box's routes.
+  entryPoints:
+    - web
+  routes:
+    - match: Host(`evo-tribe.charlesragone.com`)
+      kind: Rule
+      priority: 10
+      services:
+        - name: prod-evo-tribe-service
+          port: 80

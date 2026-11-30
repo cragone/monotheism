@@ -216,7 +216,7 @@ impl Game {
     fn start_tribe(&mut self, ticket: String) {
         let slot = self.pending_tribe.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            let res = Net::connect_to("/tribe/ws", serde_json::json!({ "ticket": ticket })).await.map(|(net, w)| (net, w.id));
+            let res = Net::connect_tribe(serde_json::json!({ "ticket": ticket })).await.map(|(net, w)| (net, w.id));
             *slot.borrow_mut() = Some(res);
         });
     }
