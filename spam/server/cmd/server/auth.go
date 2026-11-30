@@ -49,7 +49,7 @@ func (s *Server) withAuth(next http.Handler) http.Handler {
 			writeErr(w, 401, "stale", "request timestamp out of range")
 			return
 		}
-		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 192<<10))
 		if err != nil {
 			writeErr(w, 413, "too_large", "body too large")
 			return

@@ -56,6 +56,16 @@ export function forgetIdentity() {
   localStorage.removeItem(STORE);
 }
 
+export function downloadPhrase(id: Identity) {
+  const blob = new Blob([id.phrase + "\n"], { type: "text/plain" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "spam-recovery-phrase.txt";
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
 export async function signedFetch(id: Identity | null, method: string, path: string, body?: unknown): Promise<Response> {
   const headers: Record<string, string> = {};
   const payload = body === undefined ? "" : JSON.stringify(body);

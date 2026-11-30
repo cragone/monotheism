@@ -1,12 +1,26 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { createIdentity, forgetIdentity, importPhrase, loadIdentity, signedFetch, type Identity } from "./account";
 
-export type Author = { pubkey: string; username: string; display_name: string };
+export type Author = { pubkey: string; username: string; display_name: string; avatar_url?: string };
 export type Post = {
   id: number; parent_id: number | null; body: string; created_at: number;
   author: Author; likes: number; replies: number; liked: boolean;
 };
-export type User = { pubkey: string; username: string; display_name: string; bio: string; created_at: number };
+export type User = { pubkey: string; username: string; display_name: string; bio: string; created_at: number; avatar_url?: string };
+
+// fileToAvatarBase64 resizes an image client-side to a small square JPEG and
+// returns it as bare base64 (no "data:" prefix) so it can ride in a normal
+// signed JSON request body.
+export async function fileToAvatarBase64(file: File, max = 256, quality = 0.85): Promise<string> {
+  const img = await createImageBitmap(file);
+  const scale = Math.min(1, max / Math.max(img.width, img.height));
+  const w = Math.round(img.width * scale), h = Math.round(img.height * scale);
+  const canvas = document.createElement("canvas");
+  canvas.width = w; canvas.height = h;
+  canvas.getContext("2d")!.drawImage(img, 0, 0, w, h);
+  const dataUrl = canvas.toDataURL("image/jpeg", quality);
+  return dataUrl.slice(dataUrl.indexOf(",") + 1);
+}
 
 type Ctx = {
   id: Identity | null;

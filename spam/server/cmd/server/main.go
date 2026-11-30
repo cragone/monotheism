@@ -23,11 +23,14 @@ func main() {
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		log.Fatal(err)
 	}
+	if err := os.MkdirAll(filepath.Join(dataDir, "avatars"), 0o755); err != nil {
+		log.Fatal(err)
+	}
 	db, err := openDB(filepath.Join(dataDir, "spam.sqlite"))
 	if err != nil {
 		log.Fatal(err)
 	}
-	s := &Server{db: db, limiter: newLimiter(), nonces: newNonceCache()}
+	s := &Server{db: db, limiter: newLimiter(), nonces: newNonceCache(), dataDir: dataDir}
 
 	mux := http.NewServeMux()
 	s.routes(mux)

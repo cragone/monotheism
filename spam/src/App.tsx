@@ -1,9 +1,19 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Link, NavLink, Route, Routes, useNavigate, useParams } from "react-router-dom";
-import { timeAgo, useApp, type Post, type User } from "./api";
+import { fileToAvatarBase64, timeAgo, useApp, type Post, type User } from "./api";
+import { downloadPhrase } from "./account";
 
-function Avatar({ name, size = 10 }: { name: string; size?: number }) {
+function Avatar({ name, url, size = 10 }: { name: string; url?: string; size?: number }) {
   const px = `${size * 0.25}rem`;
+  if (url) {
+    return (
+      <div className="avatar">
+        <div className="rounded-full" style={{ width: px }}>
+          <img src={url} alt={name} />
+        </div>
+      </div>
+    );
+  }
   const hue = [...name].reduce((a, c) => a + c.charCodeAt(0) * 7, 0) % 360;
   return (
     <div className="avatar avatar-placeholder">
@@ -30,7 +40,7 @@ function Composer({ parentId, onPosted, placeholder }: { parentId?: number; onPo
   };
   return (
     <form onSubmit={submit} className="flex gap-3 p-4 border-b border-base-300">
-      <Avatar name={me.username} />
+      <Avatar name={me.username} url={me.avatar_url} />
       <div className="flex-1">
         <textarea
           className="textarea textarea-ghost w-full resize-none px-0 focus:outline-none text-base"
@@ -62,7 +72,7 @@ function PostCard({ post, onChange, onDelete, line }: { post: Post; onChange: (p
     <article className="flex gap-3 p-4 border-b border-base-300 hover:bg-base-200/40 transition-colors cursor-pointer"
       onClick={(e) => { if (!(e.target as HTMLElement).closest("a,button")) nav(`/p/${post.id}`); }}>
       <div className="flex flex-col items-center">
-        <Avatar name={post.author.username} />
+        <Avatar name={post.author.username} url={post.author.avatar_url} />
         {line && <div className="w-0.5 flex-1 bg-base-300 mt-2 rounded" />}
       </div>
       <div className="flex-1 min-w-0">
@@ -187,7 +197,7 @@ function ProfilePage() {
     <>
       <div className="p-5 border-b border-base-300">
         <div className="flex items-start gap-4">
-          <Avatar name={d.user.username} size={16} />
+          <Avatar name={d.user.username} url={d.user.avatar_url} size={16} />
           <div className="flex-1">
             <h1 className="text-xl font-bold">{d.user.display_name}</h1>
             <p className="opacity-50">@{d.user.username}</p>
@@ -213,20 +223,51 @@ function EditProfile({ user, onClose, onSaved }: { user: User; onClose: () => vo
   const { call } = useApp();
   const [name, setName] = useState(user.display_name);
   const [bio, setBio] = useState(user.bio);
+  const [avatarUrl, setAvatarUrl] = useState(user.avatar_url);
+  const [preview, setPreview] = useState<string | undefined>();
+  const [file, setFile] = useState<File | null>(null);
   const [err, setErr] = useState("");
-  const save = async (e: FormEvent) => {
-    e.preventDefault();
-    try { const r = await call<{ user: User }>("PUT", "/api/me", { display_name: name, bio }); onSaved(r.user); }
+  const [busy, setBusy] = useState(false);
+
+  const pickFile = (f: File | null) => {
+    setFile(f);
+    setPreview(f ? URL.createObjectURL(f) : undefined);
+  };
+
+  const removeAvatar = async () => {
+    try { await call("DELETE", "/api/me/avatar"); setAvatarUrl(undefined); setPreview(undefined); setFile(null); }
     catch (x) { setErr((x as Error).message); }
   };
+
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true); setErr("");
+    try {
+      let u = (await call<{ user: User }>("PUT", "/api/me", { display_name: name, bio })).user;
+      if (file) {
+        const image = await fileToAvatarBase64(file);
+        u = (await call<{ user: User }>("PUT", "/api/me/avatar", { image })).user;
+      }
+      onSaved(u);
+    } catch (x) { setErr((x as Error).message); } finally { setBusy(false); }
+  };
+
   return (
     <dialog className="modal modal-open">
       <form onSubmit={save} className="modal-box space-y-3">
         <h3 className="font-bold text-lg">Edit profile</h3>
+        <div className="flex items-center gap-3">
+          <Avatar name={user.username} url={preview ?? avatarUrl} size={16} />
+          <div className="flex gap-2">
+            <input type="file" accept="image/*" className="file-input file-input-sm"
+              onChange={(e) => pickFile(e.target.files?.[0] ?? null)} />
+            {(avatarUrl || preview) && <button type="button" className="btn btn-sm btn-ghost" onClick={removeAvatar}>Remove</button>}
+          </div>
+        </div>
         <input className="input w-full" value={name} onChange={(e) => setName(e.target.value)} maxLength={40} placeholder="Display name" />
         <textarea className="textarea w-full" value={bio} onChange={(e) => setBio(e.target.value)} maxLength={160} rows={3} placeholder="Bio" />
         {err && <p className="text-error text-sm">{err}</p>}
-        <div className="modal-action"><button type="button" className="btn" onClick={onClose}>Cancel</button><button className="btn btn-primary">Save</button></div>
+        <div className="modal-action"><button type="button" className="btn" onClick={onClose}>Cancel</button><button className="btn btn-primary" disabled={busy}>Save</button></div>
       </form>
     </dialog>
   );
@@ -264,6 +305,7 @@ function AccountPage() {
         <p className="text-sm">It's the only way to get this account back on another device. Anyone with it controls your account; we can't reset it.</p>
       </div>
       <button className="btn w-full" onClick={() => setShow((s) => !s)}>{show ? "Hide" : "Reveal"} recovery phrase</button>
+      <button className="btn btn-outline w-full" onClick={() => downloadPhrase(id)}>Download recovery phrase (.txt)</button>
       {show && (
         <ol className="grid grid-cols-3 gap-2 font-mono text-sm">
           {id.phrase.split(" ").map((w, i) => <li key={i} className="bg-base-200 rounded px-2 py-1"><span className="opacity-40 mr-1">{i + 1}</span>{w}</li>)}
