@@ -1,12 +1,14 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { signEnvelope, type Fields } from "./envelope";
 import { createIdentity, forgetIdentity, importPhrase, loadIdentity, signedFetch, type Identity } from "./account";
 
 export type Author = { pubkey: string; username: string; display_name: string; avatar_url?: string };
 export type Post = {
-  id: number; parent_id: number | null; body: string; created_at: number;
+  id: number; uid: string; parent_id: number | null; body: string; created_at: number;
   author: Author; likes: number; replies: number; liked: boolean;
 };
-export type User = { pubkey: string; username: string; display_name: string; bio: string; created_at: number; avatar_url?: string };
+export type User = { pubkey: string; username: string; display_name: string; bio: string; created_at: number; avatar_url?: string; home?: string; remote?: boolean; signed?: boolean; seq?: number };
+export type NodeInfo = { host: string; federation: boolean; single_user: boolean };
 
 // fileToAvatarBase64 resizes an image client-side to a small square JPEG and
 // returns it as bare base64 (no "data:" prefix) so it can ride in a normal
@@ -26,7 +28,10 @@ type Ctx = {
   id: Identity | null;
   me: User | null;
   ready: boolean;
+  node: NodeInfo | null;
   call: <T = unknown>(method: string, path: string, body?: unknown) => Promise<T>;
+  /** Sign an event in the browser (the seed never leaves it) and submit it. */
+  act: <T = unknown>(f: Fields) => Promise<T>;
   create: () => void;
   recover: (phrase: string) => void;
   logout: () => void;
@@ -40,6 +45,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [id, setId] = useState<Identity | null>(() => loadIdentity());
   const [me, setMe] = useState<User | null>(null);
   const [ready, setReady] = useState(false);
+  const [node, setNode] = useState<NodeInfo | null>(null);
+
+  useEffect(() => { fetch("/api/node").then((r) => r.json()).then(setNode).catch(() => {}); }, []);
 
   const call = useCallback(
     async <T,>(method: string, path: string, body?: unknown): Promise<T> => {
@@ -50,6 +58,24 @@ export function AppProvider({ children }: { children: ReactNode }) {
     },
     [id],
   );
+
+  const act = useCallback(
+    async <T,>(f: Fields): Promise<T> => {
+      if (!id) throw new Error("No account on this device.");
+      return call<T>("POST", "/api/events", signEnvelope(id.priv, id.pubkey, f));
+    },
+    [id, call],
+  );
+
+  // Accounts created before signed profiles existed publish one automatically,
+  // so other nodes can verify them.
+  useEffect(() => {
+    if (!me || !node || me.signed || me.remote) return;
+    act<{ user: User }>({
+      type: "profile", username: me.username, display_name: me.display_name || me.username,
+      bio: me.bio, home: node.host, seq: Date.now(),
+    }).then((r) => setMe(r.user)).catch(() => {});
+  }, [me, node, act]);
 
   useEffect(() => {
     let live = true;
@@ -64,11 +90,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [id, call]);
 
   const value = useMemo<Ctx>(() => ({
-    id, me, ready, call, setMe,
+    id, me, ready, call, act, node, setMe,
     create: () => setId(createIdentity()),
     recover: (p) => setId(importPhrase(p)),
     logout: () => { forgetIdentity(); setId(null); },
-  }), [id, me, ready, call]);
+  }), [id, me, ready, call, act, node]);
 
   return <AppCtx.Provider value={value}>{children}</AppCtx.Provider>;
 }

@@ -30,7 +30,13 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	s := &Server{db: db, limiter: newLimiter(), nonces: newNonceCache(), dataDir: dataDir}
+	cfg := loadConfig()
+	s := &Server{db: db, limiter: newLimiter(), nonces: newNonceCache(), dataDir: dataDir, cfg: cfg, fed: newFedClient(cfg.AllowPrivate)}
+	if cfg.Federation {
+		log.Printf("federation on as %s (poll every %s)", cfg.Host, cfg.PollEvery)
+		go s.pollLoop()
+		go s.deliverLoop()
+	}
 
 	mux := http.NewServeMux()
 	s.routes(mux)

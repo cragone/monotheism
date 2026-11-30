@@ -24,17 +24,17 @@ function Avatar({ name, url, size = 10 }: { name: string; url?: string; size?: n
   );
 }
 
-function Composer({ parentId, onPosted, placeholder }: { parentId?: number; onPosted: (p: Post) => void; placeholder?: string }) {
-  const { call, me } = useApp();
+function Composer({ parentUid, onPosted, placeholder }: { parentUid?: string; onPosted: (p: Post) => void; placeholder?: string }) {
+  const { act, me } = useApp();
   const [body, setBody] = useState("");
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
-  if (!me) return null;
+  if (!me || me.remote) return null;
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setBusy(true); setErr("");
     try {
-      const p = await call<Post>("POST", "/api/posts", { body, parent_id: parentId ?? null });
+      const p = await act<Post>({ type: "post", body: body.trim(), target: parentUid });
       setBody(""); onPosted(p);
     } catch (x) { setErr((x as Error).message); } finally { setBusy(false); }
   };
@@ -58,15 +58,15 @@ function Composer({ parentId, onPosted, placeholder }: { parentId?: number; onPo
 }
 
 function PostCard({ post, onChange, onDelete, line }: { post: Post; onChange: (p: Post) => void; onDelete?: (id: number) => void; line?: boolean }) {
-  const { call, me } = useApp();
+  const { act, me } = useApp();
   const nav = useNavigate();
   const toggleLike = async () => {
-    if (!me) return;
-    try { onChange(await call<Post>(post.liked ? "DELETE" : "PUT", `/api/posts/${post.id}/like`)); } catch { /* ignore */ }
+    if (!me || me.remote || !post.uid) return;
+    try { onChange(await act<Post>({ type: post.liked ? "unlike" : "like", target: post.uid })); } catch { /* ignore */ }
   };
   const del = async () => {
     if (!confirm("Delete this post?")) return;
-    await call("DELETE", `/api/posts/${post.id}`); onDelete?.(post.id);
+    await act({ type: "delete", target: post.uid }); onDelete?.(post.id);
   };
   return (
     <article className="flex gap-3 p-4 border-b border-base-300 hover:bg-base-200/40 transition-colors cursor-pointer"
@@ -79,7 +79,7 @@ function PostCard({ post, onChange, onDelete, line }: { post: Post; onChange: (p
         <div className="flex items-baseline gap-2">
           <Link to={`/u/${post.author.username}`} className="font-semibold hover:underline">{post.author.display_name}</Link>
           <span className="text-sm opacity-50">@{post.author.username} · {timeAgo(post.created_at)}</span>
-          {me?.pubkey === post.author.pubkey && (
+          {me?.pubkey === post.author.pubkey && post.uid && !me.remote && (
             <button onClick={del} className="ml-auto text-xs opacity-40 hover:opacity-100 hover:text-error">delete</button>
           )}
         </div>
@@ -129,12 +129,16 @@ function Home() {
 }
 
 function ClaimProfile() {
-  const { call, setMe } = useApp();
+  const { act, node, setMe } = useApp();
   const [username, setUsername] = useState("");
   const [err, setErr] = useState("");
   const submit = async (e: FormEvent) => {
     e.preventDefault(); setErr("");
-    try { const r = await call<{ user: User }>("PUT", "/api/me", { username }); setMe(r.user); }
+    try {
+      if (!node) throw new Error("Node info not loaded yet.");
+      const r = await act<{ user: User }>({ type: "profile", username, display_name: username, bio: "", home: node.host, seq: Date.now() });
+      setMe(r.user);
+    }
     catch (x) { setErr((x as Error).message); }
   };
   return (
@@ -153,7 +157,7 @@ function ClaimProfile() {
 function ThreadPage() {
   const { pid } = useParams();
   const { call } = useApp();
-  const [data, setData] = useState<{ post: Post; ancestors: Post[]; replies: Post[] } | null>(null);
+  const [data, setData] = useState<{ post: Post; ancestors: Post[]; replies: Post[]; stale?: boolean } | null>(null);
   const [err, setErr] = useState("");
   const load = useCallback(() => call<typeof data>("GET", `/api/posts/${pid}`).then(setData).catch((e) => setErr(e.message)), [call, pid]);
   useEffect(() => { load(); }, [load]);
@@ -161,6 +165,7 @@ function ThreadPage() {
   if (err) return <p className="p-10 text-center opacity-60">{err}</p>;
   if (!data) return <div className="p-10 text-center"><span className="loading loading-dots" /></div>;
   const upd = (n: Post) => setData((d) => d && ({
+    stale: d.stale,
     post: d.post.id === n.id ? n : d.post,
     ancestors: d.ancestors.map((x) => (x.id === n.id ? n : x)),
     replies: d.replies.map((x) => (x.id === n.id ? n : x)),
@@ -173,7 +178,10 @@ function ThreadPage() {
       </div>
       {data.ancestors.map((a) => <PostCard key={a.id} post={a} onChange={upd} line />)}
       <div className="bg-base-200/60"><PostCard post={data.post} onChange={upd} onDelete={() => nav("/")} /></div>
-      <Composer parentId={data.post.id} placeholder={`Reply to @${data.post.author.username}…`} onPosted={() => load()} />
+      {data.stale && <p className="p-3 text-sm text-warning bg-warning/10 border-b border-base-300">This post lives on another node that didn't respond, so some replies may be missing.</p>}
+      {data.post.uid
+        ? <Composer parentUid={data.post.uid} placeholder={`Reply to @${data.post.author.username}…`} onPosted={() => load()} />
+        : <p className="p-4 text-sm opacity-60 border-b border-base-300">This is an older, unsigned post, so it can't be replied to.</p>}
       {data.replies.map((r) => <PostCard key={r.id} post={r} onChange={upd} onDelete={() => load()} />)}
     </>
   );
@@ -181,7 +189,7 @@ function ThreadPage() {
 
 function ProfilePage() {
   const { username } = useParams();
-  const { call, me, setMe } = useApp();
+  const { call, act, me, setMe } = useApp();
   const [tab, setTab] = useState<"threads" | "replies">("threads");
   const [d, setD] = useState<{ user: User; followers: number; following: number; is_following: boolean; is_me: boolean; posts: Post[] } | null>(null);
   const [err, setErr] = useState("");
@@ -191,7 +199,7 @@ function ProfilePage() {
   if (err) return <p className="p-10 text-center opacity-60">{err}</p>;
   if (!d) return <div className="p-10 text-center"><span className="loading loading-dots" /></div>;
   const follow = async () => {
-    await call(d.is_following ? "DELETE" : "PUT", `/api/users/${d.user.username}/follow`); load();
+    await act({ type: d.is_following ? "unfollow" : "follow", target: d.user.pubkey }); load();
   };
   return (
     <>
@@ -200,11 +208,11 @@ function ProfilePage() {
           <Avatar name={d.user.username} url={d.user.avatar_url} size={16} />
           <div className="flex-1">
             <h1 className="text-xl font-bold">{d.user.display_name}</h1>
-            <p className="opacity-50">@{d.user.username}</p>
+            <p className="opacity-50">@{d.user.username}{d.user.remote && <span className="badge badge-sm badge-outline ml-2">remote</span>}</p>
           </div>
           {d.is_me
             ? <button className="btn btn-sm btn-outline rounded-full" onClick={() => setEditing(true)}>Edit profile</button>
-            : me && <button className={`btn btn-sm rounded-full ${d.is_following ? "btn-outline" : "btn-primary"}`} onClick={follow}>{d.is_following ? "Following" : "Follow"}</button>}
+            : me && !me.remote && <button className={`btn btn-sm rounded-full ${d.is_following ? "btn-outline" : "btn-primary"}`} onClick={follow}>{d.is_following ? "Following" : "Follow"}</button>}
         </div>
         {d.user.bio && <p className="mt-3 whitespace-pre-wrap">{d.user.bio}</p>}
         <p className="mt-3 text-sm opacity-60"><b>{d.followers}</b> followers · <b>{d.following}</b> following</p>
@@ -220,7 +228,7 @@ function ProfilePage() {
 }
 
 function EditProfile({ user, onClose, onSaved }: { user: User; onClose: () => void; onSaved: (u: User) => void }) {
-  const { call } = useApp();
+  const { call, act, node } = useApp();
   const [name, setName] = useState(user.display_name);
   const [bio, setBio] = useState(user.bio);
   const [avatarUrl, setAvatarUrl] = useState(user.avatar_url);
@@ -243,7 +251,10 @@ function EditProfile({ user, onClose, onSaved }: { user: User; onClose: () => vo
     e.preventDefault();
     setBusy(true); setErr("");
     try {
-      let u = (await call<{ user: User }>("PUT", "/api/me", { display_name: name, bio })).user;
+      let u = (await act<{ user: User }>({
+        type: "profile", username: user.username, display_name: name.trim() || user.username, bio: bio.trim(),
+        home: user.home || node?.host || "", seq: Date.now(),
+      })).user;
       if (file) {
         const image = await fileToAvatarBase64(file);
         u = (await call<{ user: User }>("PUT", "/api/me/avatar", { image })).user;
@@ -270,6 +281,91 @@ function EditProfile({ user, onClose, onSaved }: { user: User; onClose: () => vo
         <div className="modal-action"><button type="button" className="btn" onClick={onClose}>Cancel</button><button className="btn btn-primary" disabled={busy}>Save</button></div>
       </form>
     </dialog>
+  );
+}
+
+function FindPage() {
+  const { call, me, node } = useApp();
+  const [handle, setHandle] = useState("");
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  const nav = useNavigate();
+  const go = async (e: FormEvent) => {
+    e.preventDefault(); setBusy(true); setErr("");
+    try {
+      const r = await call<{ username: string }>("POST", "/api/resolve", { handle });
+      nav(`/u/${r.username}`);
+    } catch (x) { setErr((x as Error).message); } finally { setBusy(false); }
+  };
+  return (
+    <form onSubmit={go} className="p-6 space-y-3">
+      <h1 className="text-2xl font-bold">Find someone</h1>
+      <p className="opacity-70 text-sm">Anyone on any spam node: type their handle, like <span className="font-mono">name@node.example</span>.
+        {node && <> You're on <b>{node.host}</b>.</>}</p>
+      {!me && <p className="text-sm text-warning">Create an account first.</p>}
+      <div className="join w-full">
+        <input className="input join-item w-full" value={handle} onChange={(e) => setHandle(e.target.value)} placeholder="name@node.example" />
+        <button className="btn btn-primary join-item" disabled={busy || !me || !handle.trim()}>Find</button>
+      </div>
+      {!node?.federation && <p className="text-sm opacity-60">Federation is off on this node.</p>}
+      {err && <p className="text-error text-sm">{err}</p>}
+    </form>
+  );
+}
+
+function NodeSettings() {
+  const { act, call, me, node, setMe } = useApp();
+  const [target, setTarget] = useState("");
+  const [from, setFrom] = useState("");
+  const [msg, setMsg] = useState("");
+  const [err, setErr] = useState("");
+  if (!node) return null;
+  const run = async (f: () => Promise<string>) => {
+    setMsg(""); setErr("");
+    try { setMsg(await f()); } catch (x) { setErr((x as Error).message); }
+  };
+  return (
+    <div className="space-y-3 border-t border-base-300 pt-5">
+      <h2 className="font-bold text-lg">Your node</h2>
+      <p className="text-sm opacity-70">
+        Your account is hosted on <b className="font-mono">{me?.remote ? me.home : node.host}</b>
+        {node.single_user && " (a single-user node)"}. Your key signs every post, so you can take your threads to any node.
+      </p>
+      {me && !me.remote && (
+        <>
+          <div className="space-y-1">
+            <label className="text-sm font-semibold">Import your threads from another node</label>
+            <div className="join w-full">
+              <input className="input input-sm join-item w-full" value={from} onChange={(e) => setFrom(e.target.value)} placeholder="old-node.example" />
+              <button className="btn btn-sm join-item" disabled={!from.trim()} onClick={() => run(async () => {
+                const r = await call<{ imported: number }>("POST", "/api/import", { host: from.trim() });
+                return `Imported ${r.imported} events.`;
+              })}>Import</button>
+            </div>
+          </div>
+          <div className="space-y-1">
+            <label className="text-sm font-semibold">Move this account to another node</label>
+            <p className="text-xs opacity-60">Claim the same username on the new node first (sign in there with your phrase) and import your threads there. Then move: this node keeps a read-only copy and points people to the new home.</p>
+            <div className="join w-full">
+              <input className="input input-sm join-item w-full" value={target} onChange={(e) => setTarget(e.target.value)} placeholder="new-node.example" />
+              <button className="btn btn-sm btn-warning join-item" disabled={!target.trim()} onClick={() => {
+                if (!confirm(`Move @${me.username} to ${target.trim()}? You won't be able to post from this node afterwards.`)) return;
+                run(async () => {
+                  const r = await act<{ user: User }>({
+                    type: "profile", username: me.username, display_name: me.display_name || me.username,
+                    bio: me.bio, home: target.trim().toLowerCase(), seq: Date.now(),
+                  });
+                  setMe(r.user);
+                  return `Moved to ${target.trim()}.`;
+                });
+              }}>Move</button>
+            </div>
+          </div>
+        </>
+      )}
+      {msg && <p className="text-success text-sm">{msg}</p>}
+      {err && <p className="text-error text-sm">{err}</p>}
+    </div>
   );
 }
 
@@ -312,6 +408,7 @@ function AccountPage() {
         </ol>
       )}
       <p className="text-xs opacity-50 break-all">Public key: {id.pubkey}</p>
+      <NodeSettings />
       <button className="btn btn-error btn-outline w-full" onClick={() => { if (confirm("Remove this account from this device? Make sure your phrase is saved.")) logout(); }}>Remove from this device</button>
     </div>
   );
@@ -331,11 +428,13 @@ export default function App() {
           <Route path="/" element={<Home />} />
           <Route path="/p/:pid" element={<ThreadPage />} />
           <Route path="/u/:username" element={<ProfilePage />} />
+          <Route path="/find" element={<FindPage />} />
           <Route path="/account" element={<AccountPage />} />
           <Route path="*" element={<p className="p-10 text-center opacity-60">Nothing here.</p>} />
         </Routes>
         <nav className="fixed bottom-0 w-full max-w-xl flex justify-around border-t border-base-300 bg-base-100/95 backdrop-blur p-1">
           <NavLink to="/" end className={link}>⌂</NavLink>
+          <NavLink to="/find" className={link}>⌕</NavLink>
           {me && <NavLink to={`/u/${me.username}`} className={link}>☺</NavLink>}
           <NavLink to="/account" className={link}>⚙</NavLink>
         </nav>
