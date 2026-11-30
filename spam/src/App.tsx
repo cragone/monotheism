@@ -58,19 +58,64 @@ function Composer({ parentUid, onPosted, placeholder }: { parentUid?: string; on
   );
 }
 
+function Heart({ filled }: { filled: boolean }) {
+  return (
+    <svg viewBox="0 0 24 24" className="size-6" fill={filled ? "currentColor" : "none"} stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" aria-hidden="true">
+      <path d="M12 20.5s-7.5-4.6-9.2-9.4C1.6 7.6 3.7 4.5 7 4.5c2 0 3.5 1.1 5 3 1.5-1.9 3-3 5-3 3.3 0 5.4 3.1 4.2 6.6-1.7 4.8-9.2 9.4-9.2 9.4z" />
+    </svg>
+  );
+}
+
+function ThumbDown({ filled }: { filled: boolean }) {
+  return (
+    <svg viewBox="0 0 24 24" className="size-6" fill={filled ? "currentColor" : "none"} stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" strokeLinecap="round" aria-hidden="true">
+      <path d="M7 14V4M7 14l-3.2-.2A1.6 1.6 0 0 1 2.4 12l1.6-6.5A2 2 0 0 1 6 4h11.2a2 2 0 0 1 2 1.7l.9 6a2 2 0 0 1-2 2.3H13l.8 3.6a2 2 0 0 1-3.6 1.5L7 14z" />
+    </svg>
+  );
+}
+
+function Bubble() {
+  return (
+    <svg viewBox="0 0 24 24" className="size-6" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" aria-hidden="true">
+      <path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v8a2.5 2.5 0 0 1-2.5 2.5H11l-4.5 4v-4h0A2.5 2.5 0 0 1 4 13.5v-8z" />
+    </svg>
+  );
+}
+
+// 44x44px minimum hit area (iOS/Android guidance) with the icon centred in it; the
+// negative margins keep the row visually tight so the bigger buttons don't add clutter.
+const actionBtn = "inline-flex items-center justify-center gap-1.5 min-h-11 min-w-11 px-3 rounded-full touch-manipulation select-none transition active:scale-90 active:bg-base-300 hover:bg-base-300/50 disabled:opacity-40";
+
 function PostCard({ post, onChange, onDelete, line }: { post: Post; onChange: (p: Post) => void; onDelete?: (id: number) => void; line?: boolean }) {
-  const { act, me } = useApp();
+  const { act, me, id } = useApp();
   const nav = useNavigate();
-  const toggleLike = async () => {
-    if (!me || me.remote || !post.uid) return;
-    try { onChange(await act<Post>({ type: post.liked ? "unlike" : "like", target: post.uid })); } catch { /* ignore */ }
+  const [busy, setBusy] = useState(false);
+  const canReact = !!post.uid;
+
+  // Likes and dislikes are separate counts; a person holds at most one of them per post.
+  const react = async (kind: "like" | "dislike") => {
+    if (!canReact || busy) return;
+    if (!id || !me || me.remote) { nav("/account"); return; }
+    const on = kind === "like" ? !post.liked : !post.disliked;
+    const type = kind === "like" ? (on ? "like" : "unlike") : (on ? "dislike" : "undislike");
+    const next: Post = { ...post };
+    if (kind === "like") {
+      next.liked = on; next.likes += on ? 1 : -1;
+      if (on && post.disliked) { next.disliked = false; next.dislikes -= 1; }
+    } else {
+      next.disliked = on; next.dislikes += on ? 1 : -1;
+      if (on && post.liked) { next.liked = false; next.likes -= 1; }
+    }
+    onChange(next); // instant feedback, reconciled with the server below
+    setBusy(true);
+    try { onChange(await act<Post>({ type, target: post.uid })); } catch { onChange(post); } finally { setBusy(false); }
   };
   const del = async () => {
     if (!confirm("Delete this post?")) return;
     await act({ type: "delete", target: post.uid }); onDelete?.(post.id);
   };
   return (
-    <article className="flex gap-3 p-4 border-b border-base-300 hover:bg-base-200/40 transition-colors cursor-pointer"
+    <article className="flex gap-3 p-4 pb-2 border-b border-base-300 hover:bg-base-200/40 transition-colors cursor-pointer"
       onClick={(e) => { if (!(e.target as HTMLElement).closest("a,button")) nav(`/p/${post.id}`); }}>
       <div className="flex flex-col items-center">
         <Avatar name={post.author.username} url={post.author.avatar_url} />
@@ -81,15 +126,27 @@ function PostCard({ post, onChange, onDelete, line }: { post: Post; onChange: (p
           <Link to={`/u/${post.author.username}`} className="font-semibold hover:underline">{post.author.display_name}</Link>
           <span className="text-sm opacity-50">@{post.author.username} · {timeAgo(post.created_at)}</span>
           {me?.pubkey === post.author.pubkey && post.uid && !me.remote && (
-            <button onClick={del} className="ml-auto text-xs opacity-40 hover:opacity-100 hover:text-error">delete</button>
+            <button onClick={del} className="ml-auto text-xs opacity-40 hover:opacity-100 hover:text-error px-2 py-2 -my-2 -mr-2">delete</button>
           )}
         </div>
         <p className="whitespace-pre-wrap break-words mt-1">{post.body}</p>
-        <div className="flex gap-5 mt-2 text-sm">
-          <button onClick={toggleLike} className={`flex items-center gap-1 ${post.liked ? "text-primary" : "opacity-60 hover:opacity-100"}`}>
-            {post.liked ? "♥" : "♡"} {post.likes || ""}
+        <div className="flex items-center gap-1 mt-1 -ml-3">
+          <button onClick={() => react("like")} disabled={!canReact} aria-pressed={post.liked}
+            aria-label={`${post.liked ? "Remove like" : "Like"}, ${post.likes} ${post.likes === 1 ? "like" : "likes"}`}
+            className={`${actionBtn} ${post.liked ? "text-primary" : "opacity-70"}`}>
+            <Heart filled={post.liked} />
+            {post.likes > 0 && <span className="text-sm tabular-nums">{post.likes}</span>}
           </button>
-          <Link to={`/p/${post.id}`} className="opacity-60 hover:opacity-100">💬 {post.replies || ""}</Link>
+          <button onClick={() => react("dislike")} disabled={!canReact} aria-pressed={post.disliked}
+            aria-label={`${post.disliked ? "Remove dislike" : "Dislike"}, ${post.dislikes} ${post.dislikes === 1 ? "dislike" : "dislikes"}`}
+            className={`${actionBtn} ${post.disliked ? "text-secondary" : "opacity-70"}`}>
+            <ThumbDown filled={post.disliked} />
+            {post.dislikes > 0 && <span className="text-sm tabular-nums">{post.dislikes}</span>}
+          </button>
+          <Link to={`/p/${post.id}`} aria-label={`Replies, ${post.replies}`} className={`${actionBtn} opacity-70`}>
+            <Bubble />
+            {post.replies > 0 && <span className="text-sm tabular-nums">{post.replies}</span>}
+          </Link>
         </div>
       </div>
     </article>

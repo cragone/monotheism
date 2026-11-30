@@ -118,6 +118,20 @@ try {
   assert.equal(bThread.replies[0].author.username, `charlie@${A}`);
   console.log("ok  replies and likes are pushed to the post's home node");
 
+  // Charlie changes his mind: the dislike federates, replaces his like, and the counts stay separate
+  const bPostId = bThread.post.id;
+  ok(await act(A, charlie, { type: "dislike", target: p1uid }, Math.floor(Date.now() / 1000) + 1), "charlie dislike");
+  const swapped = await until(async () => {
+    const t = (await api(B, null, "GET", `/api/posts/${bPostId}`)).j;
+    return t.post.likes === 0 && t.post.dislikes === 1 && t;
+  }, "dislike delivered to B and replaced the like");
+  assert.equal(swapped.post.dislikes, 1);
+  // ...and Aidan likes his own post: 1 like + 1 dislike, never combined
+  ok(await act(B, aidan, { type: "like", target: p1uid }), "aidan like");
+  const both = (await api(B, null, "GET", `/api/posts/${bPostId}`)).j.post;
+  assert.deepEqual([both.likes, both.dislikes], [1, 1], "likes and dislikes must be counted separately");
+  console.log("ok  dislikes federate, replace a like, and are counted separately from likes");
+
   // Aidan follows Charlie and replies to Charlie's top-level post (B -> A)
   const top = await act(A, charlie, { type: "post", body: "charlie's thread on A" });
   ok(top, "charlie top post");

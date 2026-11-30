@@ -53,9 +53,11 @@ type Post struct {
 		DisplayName string `json:"display_name"`
 		AvatarURL   string `json:"avatar_url,omitempty"`
 	} `json:"author"`
-	Likes   int  `json:"likes"`
-	Replies int  `json:"replies"`
-	Liked   bool `json:"liked"`
+	Likes    int  `json:"likes"`
+	Dislikes int  `json:"dislikes"`
+	Disliked bool `json:"disliked"`
+	Replies  int  `json:"replies"`
+	Liked    bool `json:"liked"`
 }
 
 var pubkeyRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -240,8 +242,10 @@ func (s *Server) getAvatar(w http.ResponseWriter, r *http.Request) {
 const postSelect = `
 SELECT p.id, COALESCE(p.uid,''), p.parent_id, p.body, p.created_at, u.pubkey, u.username, u.display_name, u.avatar_updated_at,
   (SELECT COUNT(*) FROM likes l WHERE l.post_id=p.id),
+  (SELECT COUNT(*) FROM dislikes d WHERE d.post_id=p.id),
   (SELECT COUNT(*) FROM posts c WHERE c.parent_id=p.id),
-  EXISTS(SELECT 1 FROM likes l WHERE l.post_id=p.id AND l.pubkey=?)
+  EXISTS(SELECT 1 FROM likes l WHERE l.post_id=p.id AND l.pubkey=?1),
+  EXISTS(SELECT 1 FROM dislikes d WHERE d.post_id=p.id AND d.pubkey=?1)
 FROM posts p JOIN users u ON u.pubkey=p.author `
 
 func scanPosts(rows *sql.Rows) ([]Post, error) {
@@ -252,7 +256,7 @@ func scanPosts(rows *sql.Rows) ([]Post, error) {
 		var parent sql.NullInt64
 		var avatarAt int64
 		if err := rows.Scan(&p.ID, &p.UID, &parent, &p.Body, &p.CreatedAt, &p.Author.Pubkey, &p.Author.Username,
-			&p.Author.DisplayName, &avatarAt, &p.Likes, &p.Replies, &p.Liked); err != nil {
+			&p.Author.DisplayName, &avatarAt, &p.Likes, &p.Dislikes, &p.Replies, &p.Liked, &p.Disliked); err != nil {
 			return nil, err
 		}
 		if parent.Valid {

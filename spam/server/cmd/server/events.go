@@ -150,15 +150,32 @@ func (s *Server) storePost(e *Envelope, local bool) (int64, *apiErr) {
 // ---- like / delete / follow ---------------------------------------------
 
 func (s *Server) storeLike(e *Envelope, on bool) *apiErr {
+	return s.storeReaction(e, "likes", "dislikes", on)
+}
+
+func (s *Server) storeDislike(e *Envelope, on bool) *apiErr {
+	return s.storeReaction(e, "dislikes", "likes", on)
+}
+
+// storeReaction records (on) or removes a like/dislike. Likes and dislikes are
+// counted separately, but one person holds at most one of them per post: the
+// newer event wins, whatever order federation delivers them in. table/other are
+// fixed names from the callers above, never user input.
+func (s *Server) storeReaction(e *Envelope, table, other string, on bool) *apiErr {
 	id, ok := s.postIDByUID(e.Target)
 	if !ok {
 		return ae(404, "not_found", "no such post")
 	}
 	var err error
 	if on {
-		_, err = s.db.Exec(`INSERT OR IGNORE INTO likes(post_id,pubkey,sig,ts) VALUES(?,?,?,?)`, id, e.Author, e.Sig, e.TS)
+		if s.exists(`SELECT 1 FROM `+other+` WHERE post_id=? AND pubkey=? AND ts>?`, id, e.Author, e.TS) {
+			return nil // superseded by a newer opposite reaction
+		}
+		if _, err = s.db.Exec(`DELETE FROM `+other+` WHERE post_id=? AND pubkey=? AND ts<=?`, id, e.Author, e.TS); err == nil {
+			_, err = s.db.Exec(`INSERT OR IGNORE INTO `+table+`(post_id,pubkey,sig,ts) VALUES(?,?,?,?)`, id, e.Author, e.Sig, e.TS)
+		}
 	} else {
-		_, err = s.db.Exec(`DELETE FROM likes WHERE post_id=? AND pubkey=? AND ts<=?`, id, e.Author, e.TS)
+		_, err = s.db.Exec(`DELETE FROM `+table+` WHERE post_id=? AND pubkey=? AND ts<=?`, id, e.Author, e.TS)
 	}
 	if err != nil {
 		return ae(500, "db", err.Error())
@@ -263,8 +280,14 @@ func (s *Server) applyLocal(e *Envelope, host, ip string) (any, *apiErr) {
 		}
 		p, _ := s.postByID(id, e.Author)
 		return p, nil
-	case "like", "unlike":
-		if aerr := s.storeLike(e, e.Type == "like"); aerr != nil {
+	case "like", "unlike", "dislike", "undislike":
+		var aerr *apiErr
+		if e.Type == "like" || e.Type == "unlike" {
+			aerr = s.storeLike(e, e.Type == "like")
+		} else {
+			aerr = s.storeDislike(e, e.Type == "dislike")
+		}
+		if aerr != nil {
 			return nil, aerr
 		}
 		id, _ := s.postIDByUID(e.Target)

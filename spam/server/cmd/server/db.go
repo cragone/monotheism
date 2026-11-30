@@ -37,6 +37,13 @@ CREATE TABLE IF NOT EXISTS follows (
 
 const fedSchema = `
 CREATE UNIQUE INDEX IF NOT EXISTS posts_uid ON posts(uid);
+CREATE TABLE IF NOT EXISTS dislikes (
+  post_id INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+  pubkey  TEXT NOT NULL,
+  sig     TEXT NOT NULL DEFAULT '',
+  ts      INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (post_id, pubkey)
+);
 CREATE INDEX IF NOT EXISTS posts_parent_uid ON posts(parent_uid);
 CREATE TABLE IF NOT EXISTS tombstones (
   uid    TEXT PRIMARY KEY,

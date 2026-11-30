@@ -4,7 +4,7 @@ import { ed25519 } from "@noble/curves/ed25519";
 import { sha256 } from "@noble/hashes/sha2";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils";
 
-export type EnvelopeType = "post" | "like" | "unlike" | "delete" | "follow" | "unfollow" | "profile";
+export type EnvelopeType = "post" | "like" | "unlike" | "dislike" | "undislike" | "delete" | "follow" | "unfollow" | "profile";
 
 export type Fields = {
   type: EnvelopeType;

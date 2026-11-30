@@ -93,7 +93,7 @@ handle.
   and other security headers (no third-party scripts, no framing).
 - **Abuse controls.** `BLOCKED_HOSTS`, `BLOCKED_PUBKEYS`, per-address signup limits
   (10/hour), per-author and per-sender rate limits.
-- **Public by design:** posts, likes and follows are readable from your public
+- **Public by design:** posts, likes, dislikes and follows are readable from your public
   outbox. There are no private accounts or DMs.
 
 ## Safety notes
