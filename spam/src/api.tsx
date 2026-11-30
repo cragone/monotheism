@@ -1,6 +1,9 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { signEnvelope, type Fields } from "./envelope";
-import { createIdentity, forgetIdentity, importPhrase, loadIdentity, signedFetch, type Identity } from "./account";
+import {
+  createIdentity, forgetIdentity, importPhrase, loadIdentity, protectIdentity, removeProtection, signedFetch, storageState, unlockIdentity,
+  type Identity,
+} from "./account";
 
 export type Author = { pubkey: string; username: string; display_name: string; avatar_url?: string };
 export type Post = {
@@ -32,6 +35,13 @@ type Ctx = {
   call: <T = unknown>(method: string, path: string, body?: unknown) => Promise<T>;
   /** Sign an event in the browser (the seed never leaves it) and submit it. */
   act: <T = unknown>(f: Fields) => Promise<T>;
+  /** A passphrase-protected account is stored on this device but not unlocked yet. */
+  locked: boolean;
+  /** The stored key is passphrase-encrypted (whether or not it is unlocked now). */
+  protectedKey: boolean;
+  unlock: (pass: string) => Promise<void>;
+  protect: (pass: string) => Promise<void>;
+  unprotect: () => void;
   create: () => void;
   recover: (phrase: string) => void;
   logout: () => void;
@@ -46,6 +56,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [me, setMe] = useState<User | null>(null);
   const [ready, setReady] = useState(false);
   const [node, setNode] = useState<NodeInfo | null>(null);
+  const [protectedKey, setProtectedKey] = useState(() => storageState() === "locked");
 
   useEffect(() => { fetch("/api/node").then((r) => r.json()).then(setNode).catch(() => {}); }, []);
 
@@ -91,10 +102,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo<Ctx>(() => ({
     id, me, ready, call, act, node, setMe,
-    create: () => setId(createIdentity()),
-    recover: (p) => setId(importPhrase(p)),
-    logout: () => { forgetIdentity(); setId(null); },
-  }), [id, me, ready, call, act, node]);
+    locked: !id && protectedKey,
+    protectedKey,
+    unlock: async (pass) => { setId(await unlockIdentity(pass)); },
+    protect: async (pass) => { if (!id) return; await protectIdentity(id, pass); setProtectedKey(true); },
+    unprotect: () => { if (!id) return; removeProtection(id); setProtectedKey(false); },
+    create: () => { setProtectedKey(false); setId(createIdentity()); },
+    recover: (p) => { const i = importPhrase(p); setProtectedKey(false); setId(i); },
+    logout: () => { forgetIdentity(); setProtectedKey(false); setId(null); },
+  }), [id, me, ready, call, act, node, protectedKey]);
 
   return <AppCtx.Provider value={value}>{children}</AppCtx.Provider>;
 }

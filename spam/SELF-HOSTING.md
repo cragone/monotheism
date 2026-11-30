@@ -31,6 +31,8 @@ Point your reverse proxy / tunnel at port 8080. A starting point is in
 | `FEDERATION` | `on` (default when `PUBLIC_URL` is set) or `off`. |
 | `OWNER_PUBKEY` | Single-user node: only this key can claim a profile. Leave unset for an open node. |
 | `BLOCKED_HOSTS` | Comma-separated hosts you refuse to talk to or accept events from. |
+| `BLOCKED_PUBKEYS` | Comma-separated hex public keys refused on this node (posting and federation). |
+| `TRUSTED_PROXY` | `1` only if every request comes through a proxy that sets `CF-Connecting-IP`/`X-Forwarded-For` (Cloudflare, Traefik). Otherwise those headers are ignored, since a directly exposed node would let anyone spoof them to dodge rate limits. Behind a proxy without this set, all visitors share one limit. |
 | `FED_POLL_SECONDS` | How often to check followed remote users (default 60). |
 | `DATA_DIR`, `PORT`, `STATIC_DIR` | Storage dir, listen port, built frontend dir (the Docker image sets this). |
 | `ALLOW_PRIVATE_FEDERATION` | **Dev only.** Allows http and private/loopback peers. Never set in production. |
@@ -60,6 +62,22 @@ Your node only receives events that concern it: replies and likes on your
 posts, follows of you, and posts by people you follow. It never ingests another
 node's whole firehose. There is no global discovery yet; people find you by
 handle.
+
+## Security model
+- **Requests are bound to your node.** Each signed API request includes the node's
+  host, so a request captured on one node can't be replayed on another. Open your
+  node at the same host as `PUBLIC_URL` (e.g. not by raw IP) or signed requests are
+  rejected.
+- **Keys stay in the browser.** Optionally encrypt the stored key with a passphrase
+  (Account -> Protect this device's key). This protects the key at rest; it can't
+  protect against malicious code in the page, and a stolen or lost recovery phrase
+  can't be revoked.
+- **Strict browser policy.** Every response carries a tight Content-Security-Policy
+  and other security headers (no third-party scripts, no framing).
+- **Abuse controls.** `BLOCKED_HOSTS`, `BLOCKED_PUBKEYS`, per-address signup limits
+  (10/hour), per-author and per-sender rate limits.
+- **Public by design:** posts, likes and follows are readable from your public
+  outbox. There are no private accounts or DMs.
 
 ## Safety notes
 - Every post, like, follow, delete and profile is signed by its author's key.

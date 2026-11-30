@@ -86,6 +86,9 @@ func (s *Server) storeProfile(e *Envelope, local bool, host string) *apiErr {
 		return nil
 	}
 	// remote
+	if s.cfg.BlockedKeys[e.Author] {
+		return ae(403, "blocked", "author is blocked")
+	}
 	if err := s.validPeer(e.Home); err != nil {
 		return ae(400, "bad_home", err.Error())
 	}
@@ -218,7 +221,7 @@ func (s *Server) postEvent(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "stale", "event timestamp out of range")
 		return
 	}
-	res, aerr := s.applyLocal(&e, s.nodeHost(r))
+	res, aerr := s.applyLocal(&e, s.nodeHost(r), s.clientIP(r))
 	if aerr != nil {
 		writeErr(w, aerr.Code, aerr.ID, aerr.Msg)
 		return
@@ -227,7 +230,10 @@ func (s *Server) postEvent(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, res)
 }
 
-func (s *Server) applyLocal(e *Envelope, host string) (any, *apiErr) {
+func (s *Server) applyLocal(e *Envelope, host, ip string) (any, *apiErr) {
+	if s.cfg.BlockedKeys[e.Author] {
+		return nil, ae(403, "blocked", "this account is blocked on this node")
+	}
 	if e.Type != "profile" {
 		u, err := s.userByKey(e.Author)
 		if err != nil {
@@ -239,6 +245,9 @@ func (s *Server) applyLocal(e *Envelope, host string) (any, *apiErr) {
 	}
 	switch e.Type {
 	case "profile":
+		if u, _ := s.userByKey(e.Author); u == nil && !s.limiter.allow("signup:"+ip, 10, time.Hour) {
+			return nil, ae(429, "slow_down", "too many new accounts from this address")
+		}
 		if aerr := s.storeProfile(e, true, host); aerr != nil {
 			return nil, aerr
 		}

@@ -369,11 +369,68 @@ function NodeSettings() {
   );
 }
 
+function UnlockScreen() {
+  const { unlock, logout } = useApp();
+  const [pass, setPass] = useState("");
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  const go = async (e: FormEvent) => {
+    e.preventDefault(); setBusy(true); setErr("");
+    try { await unlock(pass); } catch (x) { setErr((x as Error).message); } finally { setBusy(false); }
+  };
+  return (
+    <form onSubmit={go} className="p-6 space-y-3">
+      <h1 className="text-2xl font-bold">Unlock your account</h1>
+      <p className="opacity-70 text-sm">This device's key is protected with a passphrase.</p>
+      <input type="password" autoFocus className="input w-full" value={pass} onChange={(e) => setPass(e.target.value)} placeholder="Passphrase" autoComplete="current-password" />
+      {err && <p className="text-error text-sm">{err}</p>}
+      <button className="btn btn-primary w-full" disabled={busy || !pass}>{busy ? "Unlocking…" : "Unlock"}</button>
+      <button type="button" className="btn btn-ghost btn-sm w-full" onClick={() => { if (confirm("Forget the protected account on this device? You'll need its recovery phrase to use it again.")) logout(); }}>
+        Forgot passphrase? Use the recovery phrase instead
+      </button>
+    </form>
+  );
+}
+
+function PassphraseSettings() {
+  const { protectedKey, protect, unprotect } = useApp();
+  const [a, setA] = useState("");
+  const [b, setB] = useState("");
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  if (protectedKey) {
+    return (
+      <div className="space-y-2 border-t border-base-300 pt-5">
+        <h2 className="font-bold text-lg">Passphrase protection is on</h2>
+        <p className="text-sm opacity-70">Your key is encrypted on this device and you unlock it each visit.</p>
+        <button className="btn btn-sm btn-outline" onClick={() => { if (confirm("Store the key unencrypted again?")) unprotect(); }}>Turn off</button>
+      </div>
+    );
+  }
+  const go = async (e: FormEvent) => {
+    e.preventDefault(); setErr("");
+    if (a !== b) { setErr("Passphrases don't match."); return; }
+    setBusy(true);
+    try { await protect(a); setA(""); setB(""); } catch (x) { setErr((x as Error).message); } finally { setBusy(false); }
+  };
+  return (
+    <form onSubmit={go} className="space-y-2 border-t border-base-300 pt-5">
+      <h2 className="font-bold text-lg">Protect this device's key</h2>
+      <p className="text-sm opacity-70">Encrypt your key in this browser with a passphrase. It guards against someone reading your browser storage; it can't help if you forget it (your recovery phrase still works) and it isn't a substitute for keeping that phrase safe.</p>
+      <input type="password" className="input input-sm w-full" value={a} onChange={(e) => setA(e.target.value)} placeholder="New passphrase (8+ characters)" autoComplete="new-password" />
+      <input type="password" className="input input-sm w-full" value={b} onChange={(e) => setB(e.target.value)} placeholder="Repeat passphrase" autoComplete="new-password" />
+      {err && <p className="text-error text-sm">{err}</p>}
+      <button className="btn btn-sm" disabled={busy || !a}>{busy ? "Encrypting…" : "Set passphrase"}</button>
+    </form>
+  );
+}
+
 function AccountPage() {
-  const { id, me, create, recover, logout } = useApp();
+  const { id, me, create, recover, logout, locked } = useApp();
   const [phrase, setPhrase] = useState("");
   const [err, setErr] = useState("");
   const [show, setShow] = useState(false);
+  if (locked) return <UnlockScreen />;
   if (!id) {
     return (
       <div className="p-6 space-y-6">
@@ -408,6 +465,7 @@ function AccountPage() {
         </ol>
       )}
       <p className="text-xs opacity-50 break-all">Public key: {id.pubkey}</p>
+      <PassphraseSettings />
       <NodeSettings />
       <button className="btn btn-error btn-outline w-full" onClick={() => { if (confirm("Remove this account from this device? Make sure your phrase is saved.")) logout(); }}>Remove from this device</button>
     </div>
@@ -415,7 +473,7 @@ function AccountPage() {
 }
 
 export default function App() {
-  const { me, id, ready } = useApp();
+  const { me, id, ready, locked } = useApp();
   const link = ({ isActive }: { isActive: boolean }) => `btn btn-ghost btn-circle text-xl ${isActive ? "text-primary" : "opacity-60"}`;
   return (
     <div className="min-h-screen flex justify-center bg-base-100">
@@ -424,14 +482,14 @@ export default function App() {
           <Link to="/" className="text-2xl font-black tracking-tight text-primary">@spam</Link>
           {ready && !id && <Link to="/account" className="btn btn-primary btn-sm rounded-full">Get started</Link>}
         </header>
-        <Routes>
+        {locked ? <UnlockScreen /> : <Routes>
           <Route path="/" element={<Home />} />
           <Route path="/p/:pid" element={<ThreadPage />} />
           <Route path="/u/:username" element={<ProfilePage />} />
           <Route path="/find" element={<FindPage />} />
           <Route path="/account" element={<AccountPage />} />
           <Route path="*" element={<p className="p-10 text-center opacity-60">Nothing here.</p>} />
-        </Routes>
+        </Routes>}
         <nav className="fixed bottom-0 w-full max-w-xl flex justify-around border-t border-base-300 bg-base-100/95 backdrop-blur p-1">
           <NavLink to="/" end className={link}>⌂</NavLink>
           <NavLink to="/find" className={link}>⌕</NavLink>

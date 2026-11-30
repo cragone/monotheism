@@ -19,7 +19,11 @@ import (
 //	X-Spam-Ts:  unix seconds
 //	X-Spam-Nonce: random hex, unique per request
 //	X-Spam-Sig: hex ed25519 signature over
-//	            METHOD "\n" PATH?QUERY "\n" TS "\n" NONCE "\n" hex(sha256(body))
+//	            METHOD "\n" PATH?QUERY "\n" TS "\n" NONCE "\n" HOST "\n" hex(sha256(body))
+//
+// HOST is the node the request is meant for (the browser's location.host). One
+// key works on every node, so without it a node could replay a captured request
+// against another node inside the clock window.
 const maxSkew = 5 * time.Minute
 
 type ctxKey struct{}
@@ -57,7 +61,7 @@ func (s *Server) withAuth(next http.Handler) http.Handler {
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		h := sha256.Sum256(body)
-		msg := r.Method + "\n" + r.URL.RequestURI() + "\n" + r.Header.Get("X-Spam-Ts") + "\n" + r.Header.Get("X-Spam-Nonce") + "\n" + hex.EncodeToString(h[:])
+		msg := r.Method + "\n" + r.URL.RequestURI() + "\n" + r.Header.Get("X-Spam-Ts") + "\n" + r.Header.Get("X-Spam-Nonce") + "\n" + s.nodeHost(r) + "\n" + hex.EncodeToString(h[:])
 		if !ed25519.Verify(pub, []byte(msg), sig) {
 			writeErr(w, 401, "bad_sig", "signature check failed")
 			return

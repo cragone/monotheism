@@ -48,6 +48,10 @@ spec:
               value: https://spam.charlesragone.com
             - name: FEDERATION
               value: "on"
+            # traffic always arrives via Cloudflare + Traefik, so trust CF-Connecting-IP
+            # for per-address rate limits (never set this on a directly exposed node)
+            - name: TRUSTED_PROXY
+              value: "1"
           volumeMounts:
             - name: data
               mountPath: /data
