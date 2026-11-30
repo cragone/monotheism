@@ -24,6 +24,23 @@ docker run -d --name spam -p 8080:80 -v spam-data:/data \
 Point your reverse proxy / tunnel at port 8080. A starting point is in
 `docker-compose.example.yml`.
 
+## Install it as an app (PWA)
+Every node is an installable web app on both platforms; it needs HTTPS (or
+`localhost`) because service workers require a secure context.
+- **Android (Chrome):** open the site and tap **Install** in the header (or the
+  browser menu -> *Install app*).
+- **iPhone/iPad (Safari):** tap **Share -> Add to Home Screen**. The in-app steps
+  are on the Account page.
+- **iOS caveat:** the Home Screen app has its *own* storage, separate from Safari.
+  If you created your account in Safari, open the installed app and use
+  **Recover an existing account** with your 24 words. Back the phrase up first.
+- **Offline:** the app shell opens without a connection; feeds, posts and
+  federation still need the network. API and federation responses are never
+  cached, so nothing private stays on a shared device.
+- After a deploy, installed apps pick up the new version on the next launch
+  (page loads are network-first; `sw.js` and the manifest are served `no-cache`).
+- Icons are generated from `public/favicon.svg` by `node scripts/make-icons.mjs`.
+
 ## Configuration (environment)
 | Variable | Meaning |
 |---|---|

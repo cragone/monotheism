@@ -46,8 +46,15 @@ func main() {
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		p := filepath.Join(static, filepath.Clean("/"+r.URL.Path))
 		if st, err := os.Stat(p); err == nil && !st.IsDir() {
-			if strings.HasPrefix(r.URL.Path, "/assets/") {
+			switch {
+			case strings.HasPrefix(r.URL.Path, "/assets/"):
 				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			case r.URL.Path == "/sw.js" || r.URL.Path == "/manifest.webmanifest":
+				// must revalidate every time so updates and new deploys reach installed apps
+				w.Header().Set("Cache-Control", "no-cache")
+			}
+			if strings.HasSuffix(r.URL.Path, ".webmanifest") { // not in Go's built-in MIME table
+				w.Header().Set("Content-Type", "application/manifest+json")
 			}
 			fs.ServeHTTP(w, r)
 			return

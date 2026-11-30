@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Link, NavLink, Route, Routes, useNavigate, useParams } from "react-router-dom";
 import { fileToAvatarBase64, timeAgo, useApp, type Post, type User } from "./api";
 import { downloadPhrase } from "./account";
+import { useInstall, useOnline } from "./pwa";
 
 function Avatar({ name, url, size = 10 }: { name: string; url?: string; size?: number }) {
   const px = `${size * 0.25}rem`;
@@ -285,7 +286,7 @@ function EditProfile({ user, onClose, onSaved }: { user: User; onClose: () => vo
 }
 
 function FindPage() {
-  const { call, me, node } = useApp();
+  const { call, me, id, node } = useApp();
   const [handle, setHandle] = useState("");
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
@@ -302,7 +303,7 @@ function FindPage() {
       <h1 className="text-2xl font-bold">Find someone</h1>
       <p className="opacity-70 text-sm">Anyone on any spam node: type their handle, like <span className="font-mono">name@node.example</span>.
         {node && <> You're on <b>{node.host}</b>.</>}</p>
-      {!me && <p className="text-sm text-warning">Create an account first.</p>}
+      {!id && <p className="text-sm text-warning">Create an account first.</p>}
       <div className="join w-full">
         <input className="input join-item w-full" value={handle} onChange={(e) => setHandle(e.target.value)} placeholder="name@node.example" />
         <button className="btn btn-primary join-item" disabled={busy || !me || !handle.trim()}>Find</button>
@@ -367,6 +368,41 @@ function NodeSettings() {
       {err && <p className="text-error text-sm">{err}</p>}
     </div>
   );
+}
+
+function InstallCard() {
+  const { canInstall, showIOSSteps, install } = useInstall();
+  if (canInstall) {
+    return (
+      <div className="space-y-2 border-t border-base-300 pt-5">
+        <h2 className="font-bold text-lg">Install spam</h2>
+        <p className="text-sm opacity-70">Add spam to your home screen so it opens like an app.</p>
+        <button className="btn btn-primary btn-sm" onClick={install}>Install app</button>
+      </div>
+    );
+  }
+  if (showIOSSteps) {
+    return (
+      <div className="space-y-2 border-t border-base-300 pt-5">
+        <h2 className="font-bold text-lg">Add spam to your Home Screen</h2>
+        <ol className="list-decimal pl-5 text-sm space-y-1 opacity-80">
+          <li>In Safari, tap the <b>Share</b> button (the square with an arrow).</li>
+          <li>Choose <b>Add to Home Screen</b>, then <b>Add</b>.</li>
+        </ol>
+        <div className="alert alert-warning alert-soft text-sm block">
+          <p className="font-semibold">Back up your recovery phrase first.</p>
+          <p>On iPhone, the Home Screen app keeps its own storage, separate from Safari. Open the installed app and use <b>Recover an existing account</b> with your 24 words.</p>
+        </div>
+      </div>
+    );
+  }
+  return null;
+}
+
+function OfflineBanner() {
+  const online = useOnline();
+  if (online) return null;
+  return <p className="p-2 text-center text-sm bg-warning/15 text-warning border-b border-base-300" role="status">You're offline. Posts and feeds need a connection.</p>;
 }
 
 function UnlockScreen() {
@@ -446,6 +482,7 @@ function AccountPage() {
           {err && <p className="text-error text-sm">{err}</p>}
           <button className="btn w-full">Recover</button>
         </form>
+        <InstallCard />
       </div>
     );
   }
@@ -465,6 +502,7 @@ function AccountPage() {
         </ol>
       )}
       <p className="text-xs opacity-50 break-all">Public key: {id.pubkey}</p>
+      <InstallCard />
       <PassphraseSettings />
       <NodeSettings />
       <button className="btn btn-error btn-outline w-full" onClick={() => { if (confirm("Remove this account from this device? Make sure your phrase is saved.")) logout(); }}>Remove from this device</button>
@@ -474,14 +512,19 @@ function AccountPage() {
 
 export default function App() {
   const { me, id, ready, locked } = useApp();
+  const { canInstall, install } = useInstall();
   const link = ({ isActive }: { isActive: boolean }) => `btn btn-ghost btn-circle text-xl ${isActive ? "text-primary" : "opacity-60"}`;
   return (
-    <div className="min-h-screen flex justify-center bg-base-100">
-      <div className="w-full max-w-xl border-x border-base-300 min-h-screen pb-16 relative">
-        <header className="flex items-center justify-between p-3 border-b border-base-300">
+    <div className="min-h-dvh flex justify-center bg-base-100">
+      <div className="w-full max-w-xl border-x border-base-300 min-h-dvh pb-[calc(4.25rem+env(safe-area-inset-bottom))] relative">
+        <header className="flex items-center justify-between p-3 pt-[calc(0.75rem+env(safe-area-inset-top))] border-b border-base-300">
           <Link to="/" className="text-2xl font-black tracking-tight text-primary">@spam</Link>
-          {ready && !id && <Link to="/account" className="btn btn-primary btn-sm rounded-full">Get started</Link>}
+          <div className="flex items-center gap-2">
+            {canInstall && <button className="btn btn-ghost btn-sm rounded-full" onClick={install}>Install</button>}
+            {ready && !id && <Link to="/account" className="btn btn-primary btn-sm rounded-full">Get started</Link>}
+          </div>
         </header>
+        <OfflineBanner />
         {locked ? <UnlockScreen /> : <Routes>
           <Route path="/" element={<Home />} />
           <Route path="/p/:pid" element={<ThreadPage />} />
@@ -490,7 +533,7 @@ export default function App() {
           <Route path="/account" element={<AccountPage />} />
           <Route path="*" element={<p className="p-10 text-center opacity-60">Nothing here.</p>} />
         </Routes>}
-        <nav className="fixed bottom-0 w-full max-w-xl flex justify-around border-t border-base-300 bg-base-100/95 backdrop-blur p-1">
+        <nav className="fixed bottom-0 w-full max-w-xl flex justify-around border-t border-base-300 bg-base-100/95 backdrop-blur p-1 pb-[calc(0.25rem+env(safe-area-inset-bottom))]">
           <NavLink to="/" end className={link}>⌂</NavLink>
           <NavLink to="/find" className={link}>⌕</NavLink>
           {me && <NavLink to={`/u/${me.username}`} className={link}>☺</NavLink>}

@@ -19,6 +19,15 @@ There is no signup, login or password.
   claiming a `@username` (first signed `PUT /api/me`) creates the profile.
 - Losing the phrase = losing the account; there is no reset.
 
+## Installable app (PWA)
+
+`public/manifest.webmanifest`, `public/sw.js` and the icons in `public/icons/` make
+spam installable on iPhone and Android and let the app shell open offline. The
+service worker only caches static assets, never `/api` or `/fed`. See
+[SELF-HOSTING.md](SELF-HOSTING.md#install-it-as-an-app-pwa) for install steps and the
+iOS separate-storage caveat. `node scripts/pwa.e2e.cjs` checks installability,
+offline behavior and the no-API-caching guarantee in Chromium.
+
 ## Federation
 
 Every post, like, follow, delete and profile is an Ed25519-signed envelope
