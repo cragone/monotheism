@@ -43,6 +43,11 @@ spec:
               value: "80"
             - name: DATA_DIR
               value: /data
+            # federation: this node's public identity (handles are name@spam.charlesragone.com)
+            - name: PUBLIC_URL
+              value: https://spam.charlesragone.com
+            - name: FEDERATION
+              value: "on"
           volumeMounts:
             - name: data
               mountPath: /data
