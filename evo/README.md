@@ -9,12 +9,13 @@ Everything is Rust:
 |------|-----|-----------|
 | core | `core/` | the game itself: data types and the simulations of the animal worlds (`sim`) and the tribes (`tribe`). Native Rust, also compiled into the client for the shared types. |
 | game server | `server/` | axum WebSocket server for the cell and animal stages. Runs the world on a tick loop and streams each player a snapshot; `/api/health`, `/api/rooms` (player count). Its own k8s service (`prod-evo-server`). |
-| tribe server | `tribe/` | axum WebSocket server for the tribal stage, the world after the animals. Its own k8s service (`prod-evo-tribe`). |
+| tribe server | `tribe/` | axum WebSocket server for the tribal stage, the world after the animals. Runs on its own cluster (the bw-server's local k3s, not the Azure cluster the rest of evo lives on) at `evo-tribe.charlesragone.com`, k8s service `prod-evo-tribe`. |
 | client | `client/` | the browser game, compiled to WASM with [trunk](https://trunkrs.dev) (canvas 2D). It sends your inputs and draws snapshots, for both the animal and the tribal stages. |
 | client host | `web/` | tiny axum static file server for the built client. Its own k8s service (`prod-evo-client`). |
 
 Traffic split at the ingress (`kubernetes/charles_ingress.yaml`): `/api` and `/ws` go to the
-game server, `/tribe` to the tribe server, everything else to the client service.
+game server, everything else to the client service. The tribe server is reached separately, at
+its own host (`kubernetes/evo-tribe-ingress.yaml`, applied to the bw-server's cluster).
 
 ## One shared world
 
@@ -61,9 +62,9 @@ exactly as an evolution does, so there is only one way into the tribes.
 ## The tribal stage
 
 Breed at full strength (6 members) as a land animal and your species becomes a tribe. The animal
-server asks the tribe server for a one-time ticket (`POST /internal/handoff`, only reachable inside
-the cluster, optionally guarded by the `INTERNAL_TOKEN` secret), tells your browser, and your
-browser reconnects to `/tribe/ws`. All tribes share one persistent world.
+server asks the tribe server for a one-time ticket (`POST /internal/handoff`, over HTTPS to the
+tribe server's own host, guarded by the mandatory `INTERNAL_TOKEN` secret), tells your browser,
+and your browser reconnects to `/tribe/ws` on that same host. All tribes share one persistent world.
 
 It plays like a small Age of Empires: drag to select your people, right-click to gather, hunt, build,
 attack or move, build huts (population), farms, a barracks (warriors, archers) and towers, and research
@@ -110,7 +111,7 @@ saving a tribe if you leave or the server restarts.
 
 ```bash
 rustup target add wasm32-unknown-unknown && cargo install trunk
-(cd server && PORT=4000 TRIBE_ADDR=127.0.0.1:4200 cargo run)   # terminal 1
+(cd server && PORT=4000 TRIBE_ADDR=http://127.0.0.1:4200 cargo run)   # terminal 1
 (cd tribe && PORT=4200 cargo run)                                # terminal 2
 (cd client && trunk serve)                                       # terminal 3, proxies /api and /ws to :4000
 (cd core && cargo test)                                          # simulation tests

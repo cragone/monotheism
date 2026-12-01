@@ -139,7 +139,7 @@
             (
               cd "$root/server"
               export PORT=4000
-              export TRIBE_ADDR=127.0.0.1:4200
+              export TRIBE_ADDR=http://127.0.0.1:4200
               echo "==> evo server (cell + land stages) on http://localhost:4000"
               cargo run
             ) &
