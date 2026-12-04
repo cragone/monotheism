@@ -30,6 +30,7 @@ jobs:
           key: ${{ secrets.AZURE_PEM_PRIVATE_KEY }}
           script: |
             set -euo pipefail
+            # retry: first run raced with another deploy on the VM
 
             cd monotheism
             git fetch origin main
