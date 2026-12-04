@@ -1,0 +1,48 @@
+name: One-off cleanup of anniversary.charlesragone.com
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/cleanup_anniversary.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cleanup:
+    name: Remove anniversary resources from production
+    runs-on: ubuntu-latest
+    environment: Production
+
+    steps:
+      - name: Configure SSH known_hosts
+        run: |
+          mkdir -p ~/.ssh
+          ssh-keyscan -H "${{ secrets.AZURE_VM_IP }}" >> ~/.ssh/known_hosts
+
+      - name: SSH into VM and clean up
+        uses: appleboy/ssh-action@v0.1.6
+        with:
+          host: ${{ secrets.AZURE_VM_IP }}
+          username: azureuser
+          key: ${{ secrets.AZURE_PEM_PRIVATE_KEY }}
+          script: |
+            set -euo pipefail
+
+            cd monotheism
+            git fetch origin main
+            git reset --hard origin/main
+
+            # Ingress no longer has the anniversary route
+            sudo kubectl apply -f kubernetes/charles_ingress.yaml
+
+            sudo kubectl -n default delete deployment prod-anniversary-services --ignore-not-found
+            sudo kubectl -n default delete service prod-anniversary-services-service --ignore-not-found
+
+            # Local images on the VM
+            sudo docker images --format '{{.Repository}}:{{.Tag}}' | grep '/anniversary-client:' | xargs -r sudo docker rmi || true
+
+            echo "--- remaining anniversary resources (expect none) ---"
+            sudo kubectl -n default get deploy,svc,pods | grep -i anniversary || echo "none"
