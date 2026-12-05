@@ -10,7 +10,7 @@ Everything is Rust:
 | core | `core/` | the game itself: data types and the simulations of the animal worlds (`sim`) and the tribes (`tribe`). Native Rust, also compiled into the client for the shared types. |
 | game server | `server/` | axum WebSocket server for the cell and animal stages. Runs the world on a tick loop and streams each player a snapshot; `/api/health`, `/api/rooms` (player count). Its own k8s service (`prod-evo-server`). |
 | tribe server | `tribe/` | axum WebSocket server for the tribal stage, the world after the animals. Its own k8s service (`prod-evo-tribe`). |
-| client | `client/` | the browser game, compiled to WASM with [trunk](https://trunkrs.dev) (canvas 2D). It sends your inputs and draws snapshots, for both the animal and the tribal stages. |
+| client | `client/` | the browser game, compiled to WASM with [trunk](https://trunkrs.dev) (WebGPU). It sends your inputs and draws snapshots, for both the animal and the tribal stages. Drawing goes through `src/gfx.rs` and `src/shader.wgsl`: shapes are batched and drawn as signed distance fields, text comes from a glyph atlas, and the tribal fog of war and the pond's caustics are fragment shaders. It needs a browser with WebGPU (recent Chrome, Edge or Safari). |
 | client host | `web/` | tiny axum static file server for the built client. Its own k8s service (`prod-evo-client`). |
 
 Traffic split at the ingress (`kubernetes/charles_ingress.yaml`): `/api` and `/ws` go to the

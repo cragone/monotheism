@@ -3,7 +3,6 @@
 use crate::net::Net;
 use crate::render::G;
 use crate::util::*;
-use wasm_bindgen::JsCast;
 use evo_core::tribe::*;
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
@@ -64,7 +63,6 @@ pub struct TribeGame {
     buildings: HashMap<u32, BuildV>,
     /// resources you have seen: they stay on the map (shaded) until you see that they are gone
     nodes: Vec<NodeV>,
-    fog: Option<web_sys::HtmlCanvasElement>,
     board: Vec<(String, i64, u32)>,
     names: HashMap<u32, (String, u32)>,
     /// what each tribe's animal looked like: its people wear the same coat, ears, horns and tail
@@ -96,7 +94,7 @@ impl TribeGame {
         TribeGame {
             net, my_id, me: None, units: HashMap::new(), buildings: HashMap::new(), nodes: Vec::new(), board: Vec::new(), names: HashMap::new(), looks: HashMap::new(), online: 1,
             cam: (MAP / 2.0, MAP / 2.0), zoom: 0.9, size, sel: HashSet::new(), drag: None, place: None, pointer: (0.0, 0.0), down: HashSet::new(), btns: Vec::new(),
-            toast: String::new(), toast_t: 0.0, t: 0.0, ready: false, minimap_drag: false, centered: false, fog: None,
+            toast: String::new(), toast_t: 0.0, t: 0.0, ready: false, minimap_drag: false, centered: false,
         }
     }
 
@@ -446,12 +444,11 @@ impl TribeGame {
 
     fn draw(&mut self, g: &G) {
         let (w, h) = self.size;
-        g.ctx.set_fill_style_str("#1c2a14");
-        g.ctx.fill_rect(0.0, 0.0, w, h);
-        g.ctx.save();
-        let _ = g.ctx.translate(w / 2.0, h / 2.0);
-        let _ = g.ctx.scale(self.zoom, self.zoom);
-        let _ = g.ctx.translate(-self.cam.0, -self.cam.1);
+        g.rect(0.0, 0.0, w, h, 0x1c2a14, 1.0);
+        g.save();
+        g.translate(w / 2.0, h / 2.0);
+        g.scale(self.zoom);
+        g.translate(-self.cam.0, -self.cam.1);
         let view = (self.cam.0 - w / 2.0 / self.zoom, self.cam.1 - h / 2.0 / self.zoom, w / self.zoom, h / self.zoom);
         self.draw_ground(g, view);
         let inv = |x: f64, y: f64, m: f64| x > view.0 - m && x < view.0 + view.2 + m && y > view.1 - m && y < view.1 + view.3 + m;
@@ -488,7 +485,7 @@ impl TribeGame {
             g.circle(wx, wy, r, if ok { 0xffffff } else { 0xff5050 }, 0.28);
             g.ring(wx, wy, r, 2.0, if ok { 0xb7ffb0 } else { 0xff7070 }, 0.9);
         }
-        g.ctx.restore();
+        g.restore();
         self.draw_fog(g);
 
         // selection box
@@ -496,7 +493,7 @@ impl TribeGame {
             if (a.0 - b.0).abs() > 6.0 || (a.1 - b.1).abs() > 6.0 {
                 g.rect(a.0.min(b.0), a.1.min(b.1), (a.0 - b.0).abs(), (a.1 - b.1).abs(), 0xb7ffb0, 0.12);
                 g.stroke_style(1.5, 0xb7ffb0, 0.9);
-                g.ctx.stroke_rect(a.0.min(b.0), a.1.min(b.1), (a.0 - b.0).abs(), (a.1 - b.1).abs());
+                g.stroke_rect(a.0.min(b.0), a.1.min(b.1), (a.0 - b.0).abs(), (a.1 - b.1).abs());
             }
         }
         self.draw_ui(g);
@@ -507,43 +504,19 @@ impl TribeGame {
         self.units.values().filter(|u| u.owner == self.my_id).map(|u| (u.x, u.y, UNIT_VISION)).chain(self.buildings.values().filter(|b| b.owner == self.my_id).map(|b| (b.x, b.y, BUILD_VISION))).collect()
     }
 
-    /// shade the world, then cut soft holes where your people and buildings can see
+    /// shade the world, then cut soft holes where your people and buildings can see (a fragment shader)
     fn draw_fog(&mut self, g: &G) {
         let (w, h) = self.size;
-        let main = g.ctx.canvas();
-        let Some(main) = main else { return };
-        if self.fog.is_none() {
-            self.fog = document().create_element("canvas").ok().and_then(|c| c.dyn_into::<web_sys::HtmlCanvasElement>().ok());
-        }
-        let Some(fog) = self.fog.clone() else { return };
-        if fog.width() != main.width() || fog.height() != main.height() {
-            fog.set_width(main.width());
-            fog.set_height(main.height());
-        }
-        let Some(fctx) = fog.get_context("2d").ok().flatten().and_then(|c| c.dyn_into::<web_sys::CanvasRenderingContext2d>().ok()) else { return };
-        let dpr = main.width() as f64 / w.max(1.0);
-        let _ = fctx.set_transform(dpr, 0.0, 0.0, dpr, 0.0, 0.0);
-        let _ = fctx.set_global_composite_operation("source-over");
-        fctx.clear_rect(0.0, 0.0, w, h);
-        fctx.set_fill_style_str("rgba(6, 14, 10, 0.55)");
-        fctx.fill_rect(0.0, 0.0, w, h);
-        let _ = fctx.set_global_composite_operation("destination-out");
-        for (x, y, r) in self.eyes() {
-            let (sx, sy) = self.w2s(x, y);
-            let sr = r * self.zoom;
-            if sx < -sr || sx > w + sr || sy < -sr || sy > h + sr {
-                continue;
-            }
-            let Ok(grad) = fctx.create_radial_gradient(sx, sy, sr * 0.55, sx, sy, sr) else { continue };
-            let _ = grad.add_color_stop(0.0, "rgba(0,0,0,1)");
-            let _ = grad.add_color_stop(1.0, "rgba(0,0,0,0)");
-            fctx.set_fill_style_canvas_gradient(&grad);
-            fctx.begin_path();
-            let _ = fctx.arc(sx, sy, sr, 0.0, TAU);
-            fctx.fill();
-        }
-        let _ = fctx.set_global_composite_operation("source-over");
-        let _ = g.ctx.draw_image_with_html_canvas_element_and_dw_and_dh(&fog, 0.0, 0.0, w, h);
+        let eyes: Vec<(f64, f64, f64)> = self
+            .eyes()
+            .into_iter()
+            .filter_map(|(x, y, r)| {
+                let (sx, sy) = self.w2s(x, y);
+                let sr = r * self.zoom;
+                (sx > -sr && sx < w + sr && sy > -sr && sy < h + sr).then_some((sx, sy, sr))
+            })
+            .collect();
+        g.fog(&eyes);
     }
 
     fn draw_ground(&self, g: &G, view: (f64, f64, f64, f64)) {
@@ -627,7 +600,7 @@ impl TribeGame {
             BK::Barracks => {
                 g.rect(b.x - r, b.y - r, r * 2.0, r * 2.0, 0x6a4a2a, a);
                 g.stroke_style(3.0, 0x3a2a14, a);
-                g.ctx.stroke_rect(b.x - r, b.y - r, r * 2.0, r * 2.0);
+                g.stroke_rect(b.x - r, b.y - r, r * 2.0, r * 2.0);
                 g.line(b.x - r * 0.5, b.y - r * 0.3, b.x + r * 0.5, b.y + r * 0.5, 4.0, 0xc8c8d0, a);
                 g.line(b.x + r * 0.5, b.y - r * 0.3, b.x - r * 0.5, b.y + r * 0.5, 4.0, 0xc8c8d0, a);
                 g.rect(b.x - 4.0, b.y - r - 14.0, 22.0, 14.0, col, a);
@@ -834,11 +807,9 @@ impl TribeGame {
                         let a = to(10.0, -9.0);
                         let b = to(10.0, 9.0);
                         g.stroke_style(2.0, 0x6a4a2a, 1.0);
-                        g.ctx.begin_path();
-                        g.ctx.move_to(a.0, a.1);
                         let c = to(22.0, 0.0);
-                        g.ctx.quadratic_curve_to(c.0, c.1, b.0, b.1);
-                        g.ctx.stroke();
+                        g.quad_path(a, c, b);
+                        g.stroke();
                         g.line(a.0, a.1, b.0, b.1, 1.0, 0xeeeeee, 0.8);
                     }
                     _ => {
@@ -864,7 +835,7 @@ impl TribeGame {
     fn button(&mut self, g: &G, x: f64, y: f64, w: f64, h: f64, label: &str, sub: &str, ok: bool, act: TAct) {
         g.rect(x - w / 2.0, y - h / 2.0, w, h, if ok { 0x3d6a2a } else { 0x23301c }, 0.95);
         g.stroke_style(2.0, if ok { 0xb7e87a } else { 0x4a5a3a }, 0.9);
-        g.ctx.stroke_rect(x - w / 2.0, y - h / 2.0, w, h);
+        g.stroke_rect(x - w / 2.0, y - h / 2.0, w, h);
         let c = if ok { 0xf4ffe6 } else { 0x7a8a6a };
         g.text(label, x, y - if sub.is_empty() { 0.0 } else { 8.0 }, 14.0, true, c, "center", None);
         if !sub.is_empty() {
@@ -923,17 +894,14 @@ impl TribeGame {
             g.rect(mx + u.x * k - 1.0, my + u.y * k - 1.0, 2.5, 2.5, owner_color(self, u.owner), 1.0);
         }
         let (vw, vh) = (w / self.zoom * k, h / self.zoom * k);
-        g.ctx.save();
-        g.ctx.begin_path();
-        g.ctx.rect(mx, my, ms, ms);
-        g.ctx.clip();
+        g.clip_rect(mx, my, ms, ms);
         g.stroke_style(1.5, 0xffffff, 0.9);
         for ox in [-ms, 0.0, ms] {
             for oy in [-ms, 0.0, ms] {
-                g.ctx.stroke_rect(mx + self.cam.0 * k - vw / 2.0 + ox, my + self.cam.1 * k - vh / 2.0 + oy, vw, vh);
+                g.stroke_rect(mx + self.cam.0 * k - vw / 2.0 + ox, my + self.cam.1 * k - vh / 2.0 + oy, vw, vh);
             }
         }
-        g.ctx.restore();
+        g.clip_reset();
 
         // the command panel
         let px = 210.0;
@@ -986,9 +954,9 @@ impl TribeGame {
             self.button(g, w / 2.0, 70.0, 160.0, 30.0, "Cancel building", "", true, TAct::CancelPlace);
         }
         if self.toast_t > 0.0 {
-            g.ctx.set_global_alpha(self.toast_t.min(1.0));
+            g.set_alpha(self.toast_t.min(1.0));
             g.text(&self.toast, w / 2.0, h - 130.0, 17.0, true, 0xfff2c0, "center", Some((0x142010, 4.0)));
-            g.ctx.set_global_alpha(1.0);
+            g.set_alpha(1.0);
         }
         if !me.alive {
             g.rect(0.0, 0.0, w, h, 0x2a0a14, 0.55);

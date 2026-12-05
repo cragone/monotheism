@@ -1,95 +1,7 @@
 //! Canvas drawing for both worlds: the pond with its microbes and the land with its animals.
 use crate::model::*;
 use crate::util::*;
-use web_sys::CanvasRenderingContext2d;
-
-pub struct G {
-    pub ctx: CanvasRenderingContext2d,
-}
-
-impl G {
-    pub fn fill_style(&self, color: u32, a: f64) {
-        self.ctx.set_fill_style_str(&css(color, a));
-    }
-    pub fn stroke_style(&self, lw: f64, color: u32, a: f64) {
-        self.ctx.set_stroke_style_str(&css(color, a));
-        self.ctx.set_line_width(lw);
-    }
-    pub fn circle(&self, x: f64, y: f64, r: f64, color: u32, a: f64) {
-        self.fill_style(color, a);
-        self.ctx.begin_path();
-        let _ = self.ctx.arc(x, y, r.max(0.01), 0.0, TAU);
-        self.ctx.fill();
-    }
-    pub fn ring(&self, x: f64, y: f64, r: f64, lw: f64, color: u32, a: f64) {
-        self.stroke_style(lw, color, a);
-        self.ctx.begin_path();
-        let _ = self.ctx.arc(x, y, r.max(0.01), 0.0, TAU);
-        self.ctx.stroke();
-    }
-    pub fn line(&self, x0: f64, y0: f64, x1: f64, y1: f64, lw: f64, color: u32, a: f64) {
-        self.stroke_style(lw, color, a);
-        self.ctx.begin_path();
-        self.ctx.move_to(x0, y0);
-        self.ctx.line_to(x1, y1);
-        self.ctx.stroke();
-    }
-    pub fn tri(&self, p: [(f64, f64); 3], color: u32, a: f64) {
-        self.fill_style(color, a);
-        self.ctx.begin_path();
-        self.ctx.move_to(p[0].0, p[0].1);
-        self.ctx.line_to(p[1].0, p[1].1);
-        self.ctx.line_to(p[2].0, p[2].1);
-        self.ctx.close_path();
-        self.ctx.fill();
-    }
-    /// full width and height, like Phaser's fillEllipse
-    pub fn ellipse(&self, x: f64, y: f64, w: f64, h: f64, color: u32, a: f64) {
-        self.fill_style(color, a);
-        self.ctx.begin_path();
-        let _ = self.ctx.ellipse(x, y, (w / 2.0).max(0.01), (h / 2.0).max(0.01), 0.0, 0.0, TAU);
-        self.ctx.fill();
-    }
-    pub fn rect(&self, x: f64, y: f64, w: f64, h: f64, color: u32, a: f64) {
-        self.fill_style(color, a);
-        self.ctx.fill_rect(x, y, w, h);
-    }
-    pub fn path(&self, pts: &[(f64, f64)], close: bool) {
-        self.ctx.begin_path();
-        for (i, p) in pts.iter().enumerate() {
-            if i == 0 {
-                self.ctx.move_to(p.0, p.1);
-            } else {
-                self.ctx.line_to(p.0, p.1);
-            }
-        }
-        if close {
-            self.ctx.close_path();
-        }
-    }
-    pub fn text(&self, s: &str, x: f64, y: f64, size: f64, bold: bool, color: u32, align: &str, outline: Option<(u32, f64)>) {
-        let ctx = &self.ctx;
-        ctx.set_font(&format!("{}{}px system-ui, sans-serif", if bold { "bold " } else { "" }, size));
-        ctx.set_text_align(align);
-        ctx.set_text_baseline("middle");
-        if let Some((oc, ow)) = outline {
-            ctx.set_line_join("round");
-            self.stroke_style(ow, oc, 1.0);
-            let _ = ctx.stroke_text(s, x, y);
-        }
-        self.fill_style(color, 1.0);
-        let _ = ctx.fill_text(s, x, y);
-    }
-    /// multi-line, centred on y
-    pub fn text_lines(&self, s: &str, x: f64, y: f64, size: f64, bold: bool, color: u32, align: &str, outline: Option<(u32, f64)>) {
-        let lines: Vec<&str> = s.split('\n').collect();
-        let lh = size * 1.25;
-        let top = y - lh * (lines.len() as f64 - 1.0) / 2.0;
-        for (i, l) in lines.iter().enumerate() {
-            self.text(l, x, top + i as f64 * lh, size, bold, color, align, outline);
-        }
-    }
-}
+pub use crate::gfx::G;
 
 pub struct Scene<'a> {
     pub stage: Stage,
@@ -107,13 +19,11 @@ pub struct Scene<'a> {
 }
 
 pub fn draw_world(g: &G, sc: &Scene) {
-    let ctx = &g.ctx;
     let (w, h) = sc.size;
-    ctx.clear_rect(0.0, 0.0, w, h);
-    ctx.save();
-    let _ = ctx.translate(w / 2.0, h / 2.0);
-    let _ = ctx.scale(sc.zoom, sc.zoom);
-    let _ = ctx.translate(-sc.cam.0, -sc.cam.1);
+    g.save();
+    g.translate(w / 2.0, h / 2.0);
+    g.scale(sc.zoom);
+    g.translate(-sc.cam.0, -sc.cam.1);
     let view = View { x: sc.cam.0 - w / 2.0 / sc.zoom, y: sc.cam.1 - h / 2.0 / sc.zoom, w: w / sc.zoom, h: h / sc.zoom };
     let (cx, cy) = sc.cam;
     match sc.stage {
@@ -203,7 +113,7 @@ pub fn draw_world(g: &G, sc: &Scene) {
         let a = (p.life / 0.9).max(0.0);
         g.circle(cx + wrap_d(p.x - cx), cy + wrap_d(p.y - cy), p.size * (0.4 + a), p.color, a * 0.9);
     }
-    ctx.restore();
+    g.restore();
 }
 
 struct View {
@@ -214,19 +124,9 @@ struct View {
 }
 
 fn draw_pond_floor(g: &G, sc: &Scene, v: &View) {
-    let (cx, cy) = sc.cam;
     g.rect(v.x, v.y, v.w, v.h, 0x03222e, 0.55);
-    for i in 0..70 {
-        // slow drifting caustic blobs (deterministic so they don't flicker)
-        let bx = cx + wrap_d(((i * 977) % 8000) as f64 + (sc.t * 0.2 + i as f64).sin() * 60.0 - cx);
-        let by = cy + wrap_d(((i * 1543) % 8000) as f64 + (sc.t * 0.17 + i as f64 * 2.0).cos() * 60.0 - cy);
-        let br = 120.0 + (i % 5) as f64 * 50.0;
-        if bx < v.x - br || bx > v.x + v.w + br || by < v.y - br || by > v.y + v.h + br {
-            continue;
-        }
-        g.circle(bx, by, br, 0x2fd6c0, 0.035);
-        g.circle(bx, by, br * 0.6, 0x2fd6c0, 0.03);
-    }
+    // drifting caustic light, a shader that tiles with the wrapping world
+    g.caustics(sc.cam, sc.zoom, sc.t, WORLD / 4.0);
 }
 
 fn draw_land_floor(g: &G, sc: &Scene, v: &View) {
@@ -326,7 +226,7 @@ fn draw_epic(g: &G, sc: &Scene, c: &Cell, x: f64, y: f64) {
             }
             g.stroke_style(2.0, 0xfff9b0, 0.8);
             g.path(&pts, false);
-            g.ctx.stroke();
+            g.stroke();
         }
     }
     if c.fins_lvl > 0 && sc.stage == Stage::Water {
@@ -440,11 +340,11 @@ fn draw_microbe(g: &G, sc: &Scene, c: &Cell, x: f64, y: f64) {
         .collect();
     g.path(&pts, true);
     g.fill_style(col, (0.82 + 0.06 * tough).min(1.0));
-    g.ctx.fill();
+    g.fill();
     let rim = if c.venom_lvl > 0 { mix_color(light, 0x7dff3a, 0.25 * c.venom_lvl as f64) } else { light };
     g.stroke_style((rr * 0.1 * (1.0 + 0.9 * tough)).max(2.0), rim, 0.95);
     g.path(&pts, true);
-    g.ctx.stroke();
+    g.stroke();
     // thick membrane = a hard, plated wall instead of soft jelly: dark segment seams around the rim
     if c.tough > 0 {
         let seams = 8 + 4 * c.tough;
@@ -457,7 +357,7 @@ fn draw_microbe(g: &G, sc: &Scene, c: &Cell, x: f64, y: f64) {
         let ring: Vec<(f64, f64)> = (0..=36).map(|k| { let a = (k as f64 / 36.0) * TAU; to(a.cos() * rr * el * 0.8, a.sin() * rr * 0.8) }).collect();
         g.stroke_style((rr * 0.04).max(1.5), shade(col, -0.55), 0.8);
         g.path(&ring, false);
-        g.ctx.stroke();
+        g.stroke();
     }
     // inner membrane + specular highlight
     if c.tough == 0 {
@@ -683,7 +583,7 @@ fn draw_animal(g: &G, sc: &Scene, c: &Cell, x: f64, y: f64) {
         .collect();
     g.path(&pts, true);
     g.fill_style(col, 1.0);
-    g.ctx.fill();
+    g.fill();
     // coat pattern
     match pattern {
         0 => {
@@ -710,7 +610,7 @@ fn draw_animal(g: &G, sc: &Scene, c: &Cell, x: f64, y: f64) {
     }
     g.stroke_style((rr * 0.09 * (1.0 + 0.8 * tough)).max(2.0), dark, 0.9);
     g.path(&pts, true);
-    g.ctx.stroke();
+    g.stroke();
     // fur tufts along the outline
     for i in 0..22 {
         let a = (i as f64 / 22.0) * TAU;
@@ -726,7 +626,7 @@ fn draw_animal(g: &G, sc: &Scene, c: &Cell, x: f64, y: f64) {
         let b = to(lx, wid * 0.8);
         g.stroke_style((rr * 0.1).max(2.0), shade(col, -0.6), 0.85);
         g.path(&[a, m, b], false);
-        g.ctx.stroke();
+        g.stroke();
     }
     // poison spit glands: green sacs on the shoulders
     for i in 0..c.venom_lvl {
