@@ -86,7 +86,7 @@ impl Ui {
     fn button(&mut self, g: &G, x: f64, y: f64, w: f64, h: f64, fill: u32, edge: u32, label: &str, size: f64, ok: bool, act: Act) {
         g.rect(x - w / 2.0, y - h / 2.0, w, h, fill, 1.0);
         g.stroke_style(2.0, edge, 0.85);
-        g.ctx.stroke_rect(x - w / 2.0, y - h / 2.0, w, h);
+        g.stroke_rect(x - w / 2.0, y - h / 2.0, w, h);
         g.text(label, x, y, size, true, if ok { 0xe8fffb } else { 0x5d7f86 }, "center", None);
         self.btns.push(Btn { x, y, w, h, act });
     }
@@ -181,9 +181,9 @@ impl Ui {
             }
         }
         if !hud.toast.is_empty() && hud.toast_alpha > 0.0 {
-            g.ctx.set_global_alpha(hud.toast_alpha.clamp(0.0, 1.0));
+            g.set_alpha(hud.toast_alpha.clamp(0.0, 1.0));
             g.text_lines(&hud.toast, w / 2.0, h * 0.28, 56.0 * (1.0 + (1.0 - hud.toast_alpha) * 0.2), true, 0xb7fff0, "center", Some((0x03222e, 8.0)));
-            g.ctx.set_global_alpha(1.0);
+            g.set_alpha(1.0);
         }
         if r.dead {
             g.rect(0.0, 0.0, w, h, 0x2a0a14, 0.35);
@@ -212,7 +212,7 @@ impl Ui {
         let (bg, edge, ac) = if land { (0x10260f, 0xa6e86a, 0xffe9a8) } else { (0x03222e, 0x4cffd0, 0xb7fff0) };
         g.rect(sx(-pw / 2.0), sy(-ph / 2.0), pw * s, ph * s, bg, 0.96);
         g.stroke_style(2.0, edge, 0.7);
-        g.ctx.stroke_rect(sx(-pw / 2.0), sy(-ph / 2.0), pw * s, ph * s);
+        g.stroke_rect(sx(-pw / 2.0), sy(-ph / 2.0), pw * s, ph * s);
         g.text(if land { "EVOLVE  (land)" } else { "EVOLVE" }, sx(0.0), sy(-ph / 2.0 + 28.0), 28.0 * s, true, ac, "center", None);
         g.text(&format!("{}   •   species {} / {}   •   points {}", r.msg, r.pop, POP_MAX, r.dna), sx(0.0), sy(-ph / 2.0 + 62.0), 14.0 * s, false, 0xffb3e0, "center", None);
 
@@ -266,12 +266,11 @@ impl Ui {
 
 // left-aligned text wrapped to a width, vertically centred on the first line's y
 fn wrap_text(g: &G, text: &str, x: f64, y: f64, width: f64, size: f64, color: u32) {
-    g.ctx.set_font(&format!("{}px system-ui, sans-serif", size));
     let mut line = String::new();
     let mut yy = y;
     for word in text.split(' ') {
         let test = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
-        let wd = g.ctx.measure_text(&test).map(|m| m.width()).unwrap_or(0.0);
+        let wd = g.measure(&test, size);
         if wd > width && !line.is_empty() {
             g.text(&line, x, yy, size, false, color, "left", None);
             yy += size * 1.2;

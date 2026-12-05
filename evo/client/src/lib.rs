@@ -1,6 +1,7 @@
 //! evo: eat, breed and evolve your species. Rust all the way down: this crate is the browser
 //! client (compiled to WASM). The world itself is simulated by the server (see ../server and
 //! ../core); the browser sends the player's inputs and draws the snapshots it gets back.
+mod gfx;
 mod lobby;
 mod net;
 mod render;
@@ -70,11 +71,10 @@ struct Game {
 type Shared = Rc<RefCell<Game>>;
 
 impl Game {
-    fn new(boot: lobby::Boot) -> Game {
+    fn new(boot: lobby::Boot, g: G) -> Game {
         let canvas = by_id::<HtmlCanvasElement>("game");
-        let ctx = canvas.get_context("2d").ok().flatten().and_then(|c| c.dyn_into::<web_sys::CanvasRenderingContext2d>().ok()).expect("2d context");
         let g = Game {
-            canvas, g: G { ctx }, ui: Ui::new(), net: boot.net, my_id: boot.my_id, name: boot.name, room: boot.room, views: HashMap::new(),
+            canvas, g, ui: Ui::new(), net: boot.net, my_id: boot.my_id, name: boot.name, room: boot.room, views: HashMap::new(),
             plants: [Vec::new(), Vec::new()], meat: Vec::new(), toxins: Vec::new(), me: None, top: Vec::new(), online: 1, view_stage: Stage::Water, ready: false, particles: Vec::new(),
             t: 0.0, toast: String::new(), toast_t: 0.0, shake_t: 0.0, shake_i: 0.0, cam: (4000.0, 4000.0), zoom: 1.1, focus: (4000.0, 4000.0, START_MASS),
             down: HashSet::new(), kb_mode: false, pointer: (0.0, 0.0), ui_click_at: 0.0, in_t: 0.0, hello_t: 0.0, last_ts: 0.0, size: (0.0, 0.0), last_stage: Stage::Water, closed_t: 0.0, tribe: None, pending_tribe: Rc::default(),
@@ -317,16 +317,16 @@ impl Game {
         let win = window();
         let (w, h) = (win.inner_width().ok().and_then(|v| v.as_f64()).unwrap_or(800.0), win.inner_height().ok().and_then(|v| v.as_f64()).unwrap_or(600.0));
         let dpr = win.device_pixel_ratio().max(1.0);
-        let (pw, ph) = ((w * dpr) as u32, (h * dpr) as u32);
-        if self.canvas.width() != pw || self.canvas.height() != ph {
-            self.canvas.set_width(pw);
-            self.canvas.set_height(ph);
-        }
-        let _ = self.g.ctx.set_transform(dpr, 0.0, 0.0, dpr, 0.0, 0.0);
+        self.g.begin(w, h, dpr);
         self.size = (w, h);
     }
 
     fn frame(&mut self, ts: f64) {
+        self.frame_inner(ts);
+        self.g.present();
+    }
+
+    fn frame_inner(&mut self, ts: f64) {
         let dt = if self.last_ts == 0.0 { 0.016 } else { ((ts - self.last_ts) / 1000.0).min(0.05) };
         self.last_ts = ts;
         self.t += dt;
@@ -563,16 +563,28 @@ pub fn start() {
     std::panic::set_hook(Box::new(|info| web_sys::console::error_1(&format!("{info}").into())));
     seed_rng((js_sys::Math::random() * u64::MAX as f64) as u64);
     settings::mount();
-    // `?ticket=...` joins the tribes directly (a ticket comes from the tribe service's handoff)
-    let ticket = web_sys::UrlSearchParams::new_with_str(&window().location().search().unwrap_or_default()).ok().and_then(|p| p.get("ticket"));
-    if let Some(ticket) = ticket {
-        if let Some(el) = document().get_element_by_id("lobby") {
-            el.remove();
+    wasm_bindgen_futures::spawn_local(async {
+        let g = match G::new(by_id::<HtmlCanvasElement>("game")).await {
+            Ok(g) => g,
+            Err(e) => {
+                web_sys::console::error_1(&e.clone().into());
+                if let Some(el) = document().get_element_by_id("error") {
+                    el.set_text_content(Some(&e));
+                }
+                return;
+            }
+        };
+        // `?ticket=...` joins the tribes directly (a ticket comes from the tribe service's handoff)
+        let ticket = web_sys::UrlSearchParams::new_with_str(&window().location().search().unwrap_or_default()).ok().and_then(|p| p.get("ticket"));
+        if let Some(ticket) = ticket {
+            if let Some(el) = document().get_element_by_id("lobby") {
+                el.remove();
+            }
+            let mut game = Game::new(lobby::Boot { net: None, my_id: 0, room: String::new(), name: String::new() }, g);
+            game.start_tribe(ticket);
+            run(game);
+            return;
         }
-        let mut game = Game::new(lobby::Boot { net: None, my_id: 0, room: String::new(), name: String::new() });
-        game.start_tribe(ticket);
-        run(game);
-        return;
-    }
-    lobby::run(|boot| run(Game::new(boot)));
+        lobby::run(move |boot| run(Game::new(boot, g)));
+    });
 }
