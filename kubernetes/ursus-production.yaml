@@ -1,0 +1,25 @@
+# ursus (the GPU rig, see URSUS.md) runs its own llama-server directly on
+# the box, not as a pod in this cluster -- there's no Deployment here, just
+# a Service + manually-maintained Endpoints pointing at it over the LAN
+# (192.168.1.104:8080), the same way Traefik fronts any other backend. If
+# ursus's LAN IP ever changes, update the Endpoints address below.
+apiVersion: v1
+kind: Service
+metadata:
+  name: prod-ursus-service
+  namespace: default
+spec:
+  ports:
+    - port: 80
+      targetPort: 8080
+---
+apiVersion: v1
+kind: Endpoints
+metadata:
+  name: prod-ursus-service
+  namespace: default
+subsets:
+  - addresses:
+      - ip: 192.168.1.104
+    ports:
+      - port: 8080
