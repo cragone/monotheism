@@ -1,4 +1,5 @@
 import SpeakForm from "./SpeakForm";
+import VolumeControl from "./VolumeControl";
 import ListenPanel from "./ListenPanel";
 
 export default function App() {
@@ -7,6 +8,7 @@ export default function App() {
       <div className="w-full max-w-md flex flex-col gap-6">
         <h1 className="text-2xl font-semibold">gear-box</h1>
         <SpeakForm />
+        <VolumeControl />
         <div className="divider" />
         <ListenPanel />
       </div>
