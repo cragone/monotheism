@@ -9,17 +9,20 @@ import (
 	"github.com/cragone/lorena-teaches-brazilian/gear-box/server/internal/httpx"
 )
 
-func New(distFS fs.FS, synth handlers.Synthesizer, pusher handlers.Pusher, transcriber handlers.Transcriber, hub handlers.Hub, micAPIToken string) *gin.Engine {
+func New(distFS fs.FS, synth handlers.Synthesizer, pusher handlers.Pusher, volumeCtl handlers.VolumeController, transcriber handlers.Transcriber, hub handlers.Hub, micAPIToken string) *gin.Engine {
 	engine := gin.New()
 	engine.Use(gin.Recovery(), httpx.SecurityHeaders())
 
 	speakHandlers := handlers.NewSpeakHandlers(synth, pusher)
+	volumeHandlers := handlers.NewVolumeHandlers(volumeCtl)
 	hearHandlers := handlers.NewHearHandlers(pusher, transcriber, hub, micAPIToken)
 	eventsHandlers := handlers.NewEventsHandlers(hub)
 
 	api := engine.Group("/api")
 	api.GET("/health", handlers.Health)
 	api.POST("/speak", speakHandlers.Speak)
+	api.GET("/volume", volumeHandlers.GetVolume)
+	api.POST("/volume", volumeHandlers.SetVolume)
 	api.GET("/hear-events", eventsHandlers.HearEvents)
 
 	// Not under /api: this is the mic_listener ESP32 pushing audio to us,

@@ -3,6 +3,7 @@ package esp32
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"time"
@@ -65,4 +66,48 @@ func (c *Client) speakOnce(ctx context.Context, pcm []byte) error {
 		return fmt.Errorf("esp32 returned status %d", resp.StatusCode)
 	}
 	return nil
+}
+
+// VolumeStatus is the subset of sound_machine's /status and /volume JSON
+// response this client cares about.
+type VolumeStatus struct {
+	Volume float64 `json:"volume"`
+}
+
+// GetVolume reads the device's current volume via /status.
+func (c *Client) GetVolume(ctx context.Context) (VolumeStatus, error) {
+	return c.statusRequest(ctx, http.MethodGet, "/status")
+}
+
+// SetVolume pushes a new volume level (0.0-1.0, enforced by the firmware
+// itself) to the device's /volume endpoint.
+func (c *Client) SetVolume(ctx context.Context, level float64) (VolumeStatus, error) {
+	return c.statusRequest(ctx, http.MethodPost, fmt.Sprintf("/volume?level=%.2f", level))
+}
+
+func (c *Client) statusRequest(ctx context.Context, method, path string) (VolumeStatus, error) {
+	url := fmt.Sprintf("http://%s%s", c.Host, path)
+	req, err := http.NewRequestWithContext(ctx, method, url, nil)
+	if err != nil {
+		return VolumeStatus{}, err
+	}
+	if c.APIToken != "" {
+		req.Header.Set("X-Token", c.APIToken)
+	}
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return VolumeStatus{}, fmt.Errorf("reach esp32: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return VolumeStatus{}, fmt.Errorf("esp32 returned status %d", resp.StatusCode)
+	}
+
+	var status VolumeStatus
+	if err := json.NewDecoder(resp.Body).Decode(&status); err != nil {
+		return VolumeStatus{}, fmt.Errorf("decode esp32 response: %w", err)
+	}
+	return status, nil
 }
