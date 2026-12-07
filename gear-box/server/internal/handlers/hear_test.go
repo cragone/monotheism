@@ -3,6 +3,7 @@ package handlers
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -80,6 +81,7 @@ func setupHear(t *testing.T, token string) hearFixture {
 
 	engine := gin.New()
 	engine.POST("/hear", h.Hear)
+	engine.GET("/api/big-bear/last", h.LastBigBear)
 
 	return hearFixture{engine: engine, pusher: pusher, synth: synth, transcriber: transcriber, broadcaster: broadcaster, asker: asker, h: h}
 }
@@ -95,15 +97,21 @@ func doRawRequest(engine *gin.Engine, body []byte, token string) *httptest.Respo
 	return rec
 }
 
-func TestHearPushesToESP32(t *testing.T) {
+// Hear itself never pushes the raw upload to sound_machine -- see hear.go's
+// doc: the speaker only ever plays a wake-word answer (or its failure
+// apology), decided after transcription, never the mic's own audio. This
+// just checks the immediate synchronous behavior of Hear (which doesn't
+// wait on transcription); TestTranscribeAndBroadcastSendsEvent and friends
+// cover what happens once transcription completes.
+func TestHearAcceptsUploadWithoutTouchingESP32(t *testing.T) {
 	fx := setupHear(t, "")
 
 	rec := doRawRequest(fx.engine, []byte{0x01, 0x02, 0x03}, "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
 	}
-	if len(fx.pusher.pushed) != 1 || !bytes.Equal(fx.pusher.pushed[0], []byte{0x01, 0x02, 0x03}) {
-		t.Fatalf("expected one Speak push with the uploaded bytes, got %+v", fx.pusher.pushed)
+	if len(fx.pusher.pushed) != 0 {
+		t.Fatalf("expected Hear itself to never push to ESP32, got %+v", fx.pusher.pushed)
 	}
 }
 
@@ -144,30 +152,21 @@ func TestHearRequiresTokenWhenConfigured(t *testing.T) {
 	}
 }
 
-func TestHearReturnsBadGatewayWhenPushFails(t *testing.T) {
-	fx := setupHear(t, "")
-	fx.pusher.err = context.DeadlineExceeded
-
-	rec := doRawRequest(fx.engine, []byte{0x01}, "")
-	if rec.Code != http.StatusBadGateway {
-		t.Fatalf("expected 502 when esp32 push fails, got %d: %s", rec.Code, rec.Body.String())
-	}
-}
-
-// Transcription must not depend on sound_machine being reachable: the mic
-// captured real speech either way, so a speaker outage shouldn't also
-// silence the live transcript feed.
-func TestHearStillTranscribesWhenPushFails(t *testing.T) {
+// Transcription (and the transcript broadcast) must not depend on
+// sound_machine being reachable at all -- there's no longer a synchronous
+// push to it in Hear to even fail (see hear.go), and a wake-word answer's
+// own Speak failure is handled, and logged, inside askAndSpeak, not here.
+func TestHearStillTranscribesWhenESP32Unreachable(t *testing.T) {
 	fx := setupHear(t, "")
 	fx.pusher.err = context.DeadlineExceeded
 
 	rec := doRawRequest(fx.engine, []byte{0x01, 0x02}, "")
-	if rec.Code != http.StatusBadGateway {
-		t.Fatalf("expected 502 when esp32 push fails, got %d: %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 regardless of ESP32 reachability, got %d: %s", rec.Code, rec.Body.String())
 	}
 
 	if !waitFor(func() bool { return fx.broadcaster.count() == 1 }) {
-		t.Fatalf("expected a broadcast event despite the failed push, got %d", fx.broadcaster.count())
+		t.Fatalf("expected a broadcast event despite ESP32 being unreachable, got %d", fx.broadcaster.count())
 	}
 }
 
@@ -246,9 +245,11 @@ func TestExtractWakeWordQuestion(t *testing.T) {
 	}
 }
 
-// Wake-word utterances still echo immediately (see askAndSpeak's doc) and
-// still broadcast the plain "heard" event -- the ursus round trip is
-// additional, not a replacement.
+// A wake-word utterance still broadcasts the plain "heard" event like any
+// other transcribed utterance -- the ursus round trip (asked/answered) is
+// additional, not a replacement -- but only its answer ever reaches the
+// speaker (see the pusher assertion below): the heard event itself never
+// triggers a Speak call.
 func TestTranscribeAndBroadcastAsksUrsusOnWakeWord(t *testing.T) {
 	fx := setupHear(t, "")
 	fx.transcriber.text = "big bear what is two plus two"
@@ -283,9 +284,9 @@ func TestTranscribeAndBroadcastAsksUrsusOnWakeWord(t *testing.T) {
 	if fx.synth.got[0] != "four" {
 		t.Fatalf("expected Synthesize(%q), got %q", "four", fx.synth.got[0])
 	}
-	// Just the spoken answer here -- the raw echo is Hear's own Speak call
-	// (see hear.go), not transcribeAndBroadcast's, and this test calls
-	// transcribeAndBroadcast directly rather than going through Hear.
+	// Exactly one Speak push -- the synthesized answer. There is no raw
+	// echo to also account for (see hear.go's doc): the speaker never
+	// plays the mic's own audio, wake word or not.
 	if !waitFor(func() bool { return len(fx.pusher.pushed) == 1 }) {
 		t.Fatalf("expected 1 Speak push (the spoken answer), got %d", len(fx.pusher.pushed))
 	}
@@ -311,4 +312,47 @@ func TestTranscribeAndBroadcastSpeaksFallbackWhenUrsusFails(t *testing.T) {
 	if !waitFor(func() bool { return len(fx.synth.got) == 1 }) {
 		t.Fatalf("expected a spoken fallback, got %+v", fx.synth.got)
 	}
+}
+
+func TestLastBigBearNoContentBeforeAnyWakeWord(t *testing.T) {
+	fx := setupHear(t, "")
+
+	rec := doGetRequest(fx.engine, "/api/big-bear/last")
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("expected 204 before any wake-word turn, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// The whole point of this endpoint (see hear.go's LastBigBear doc): a tab
+// opened after the fact, or checked because the speaker itself might be
+// the thing not working, still sees the exchange.
+func TestLastBigBearReflectsMostRecentTurn(t *testing.T) {
+	fx := setupHear(t, "")
+	fx.transcriber.text = "big bear what is two plus two"
+	fx.asker.answer = "four"
+
+	fx.h.transcribeAndBroadcast(make([]byte, 100))
+
+	if !waitFor(func() bool {
+		rec := doGetRequest(fx.engine, "/api/big-bear/last")
+		return rec.Code == http.StatusOK && bytes.Contains(rec.Body.Bytes(), []byte(`"answered"`))
+	}) {
+		t.Fatal("expected /api/big-bear/last to eventually reflect the answered turn")
+	}
+
+	rec := doGetRequest(fx.engine, "/api/big-bear/last")
+	var got sse.HeardEvent
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if got.Kind != "answered" || got.Transcript != "what is two plus two" || got.Answer != "four" {
+		t.Fatalf("expected the answered turn, got %+v", got)
+	}
+}
+
+func doGetRequest(engine *gin.Engine, path string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodGet, path, nil)
+	rec := httptest.NewRecorder()
+	engine.ServeHTTP(rec, req)
+	return rec
 }

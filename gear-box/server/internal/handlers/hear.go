@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -58,12 +59,13 @@ type Asker interface {
 }
 
 // HearHandlers receives raw PCM audio pushed by the mic_listener ESP32,
-// pushes it straight to the sound_machine ESP32 to play back, and -- once
-// that echo has succeeded -- transcribes it in the background and
-// broadcasts the result to any browser tabs listening on /api/hear-events.
-// If the transcript contains wakeWord, everything after it is treated as
-// a question for ursus, and its answer is spoken back through the same
-// Pusher once it replies (see askAndSpeak).
+// transcribes it in the background, and broadcasts the result to any
+// browser tabs listening on /api/hear-events. Nothing is echoed back to
+// sound_machine just for being heard -- the speaker only ever plays
+// ursus's answer (or a failure apology) when the transcript contains
+// wakeWord, never the mic's own raw audio (see askAndSpeak); a heard
+// utterance without the wake word is transcribed and shown in the UI and
+// nothing more.
 type HearHandlers struct {
 	esp32       Pusher
 	synth       Synthesizer
@@ -72,6 +74,8 @@ type HearHandlers struct {
 	asker       Asker
 	token       string
 	wakeWord    string
+
+	lastBigBear lastBigBearStore
 }
 
 func NewHearHandlers(pusher Pusher, synth Synthesizer, transcriber Transcriber, broadcaster Broadcaster, asker Asker, token, wakeWord string) *HearHandlers {
@@ -79,6 +83,44 @@ func NewHearHandlers(pusher Pusher, synth Synthesizer, transcriber Transcriber, 
 		esp32: pusher, synth: synth, transcriber: transcriber,
 		broadcaster: broadcaster, asker: asker, token: token, wakeWord: wakeWord,
 	}
+}
+
+// lastBigBearStore holds the single most recent wake-word turn (asked,
+// then updated in place to answered/answer_failed) in memory, so a
+// question/answer is readable from the web UI even if nobody had it open
+// live when it happened, or sound_machine itself is the thing not
+// working -- the whole point of this being asked for. Deliberately not a
+// history: only ever one turn, the same "no backlog" posture as the rest
+// of gear-box (see sse package doc), just not zero retention for this one
+// thing specifically.
+type lastBigBearStore struct {
+	mu    sync.Mutex
+	event *sse.HeardEvent
+}
+
+func (s *lastBigBearStore) set(e sse.HeardEvent) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.event = &e
+}
+
+func (s *lastBigBearStore) get() *sse.HeardEvent {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.event
+}
+
+// LastBigBear returns the most recent wake-word question and its answer
+// (if any yet), 204 if the wake word hasn't fired since this server
+// started. Polled once on page load by BigBearChat, which otherwise only
+// hears about turns live over /api/hear-events.
+func (h *HearHandlers) LastBigBear(c *gin.Context) {
+	e := h.lastBigBear.get()
+	if e == nil {
+		c.Status(http.StatusNoContent)
+		return
+	}
+	c.JSON(http.StatusOK, e)
 }
 
 func (h *HearHandlers) Hear(c *gin.Context) {
@@ -98,20 +140,12 @@ func (h *HearHandlers) Hear(c *gin.Context) {
 		return
 	}
 
-	// Fire-and-forget, and deliberately independent of whether the echo
-	// below succeeds: the mic captured real speech either way, and
-	// whether sound_machine happens to be reachable right now shouldn't
-	// decide whether that speech gets transcribed. mic_listener's HTTP
-	// client times out at 15s, and an 8s clip transcribed on CPU isn't
-	// guaranteed to fit comfortably inside that (especially with Piper
-	// synthesis possibly running concurrently on the same box) -- a
-	// transcription failure here is logged, not surfaced to the mic.
+	// Fire-and-forget: transcription (and, if the wake word is in it, the
+	// whole ursus round trip -- tens of seconds on a local model, see
+	// askTimeout) happens entirely in the background. mic_listener just
+	// needs to know its upload succeeded; nothing downstream of that
+	// should make it wait.
 	go h.transcribeAndBroadcast(pcm)
-
-	if err := h.esp32.Speak(c.Request.Context(), pcm); err != nil {
-		c.JSON(http.StatusBadGateway, gin.H{"error": "failed to reach sound machine"})
-		return
-	}
 
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
@@ -136,13 +170,9 @@ func (h *HearHandlers) transcribeAndBroadcast(pcm []byte) {
 		Timestamp:  time.Now(),
 	})
 
-	// This utterance was also already echoed straight to sound_machine
-	// (see Hear) before transcription even started -- deliberately: an
-	// 8s capture plus a CPU whisper pass is real added latency, and
-	// delaying the existing "closes the loop" echo until we know whether
-	// this was a wake-word question would make every utterance, not just
-	// ones meant for ursus, wait on that. ursus's answer (if any) is
-	// spoken as a second, separate clip after the echo, not instead of it.
+	// Everything else an utterance without the wake word in it does is
+	// already done above (transcribed, shown in the UI) -- it's never
+	// spoken back. Only a wake-word question ever reaches sound_machine.
 	if question, ok := extractWakeWordQuestion(text, h.wakeWord); ok {
 		h.askAndSpeak(question)
 	}
@@ -174,18 +204,28 @@ func (h *HearHandlers) askAndSpeak(question string) {
 	ctx, cancel := context.WithTimeout(context.Background(), askTimeout)
 	defer cancel()
 
-	h.broadcaster.Broadcast(sse.HeardEvent{Kind: "asked", Transcript: question, Timestamp: time.Now()})
+	h.broadcast(sse.HeardEvent{Kind: "asked", Transcript: question, Timestamp: time.Now()})
 
 	answer, err := h.asker.Ask(ctx, question)
 	if err != nil {
 		log.Printf("warn: ursus ask failed: %v", err)
-		h.broadcaster.Broadcast(sse.HeardEvent{Kind: "answer_failed", Transcript: question, Timestamp: time.Now()})
+		h.broadcast(sse.HeardEvent{Kind: "answer_failed", Transcript: question, Timestamp: time.Now()})
 		h.speak(ctx, "Sorry, I couldn't reach ursus just now.")
 		return
 	}
 
-	h.broadcaster.Broadcast(sse.HeardEvent{Kind: "answered", Transcript: question, Answer: answer, Timestamp: time.Now()})
+	h.broadcast(sse.HeardEvent{Kind: "answered", Transcript: question, Answer: answer, Timestamp: time.Now()})
 	h.speak(ctx, answer)
+}
+
+// broadcast fans a wake-word-turn event out over SSE and -- since this is
+// always an asked/answered/answer_failed event, never a plain "heard" one
+// (see transcribeAndBroadcast, the only other Broadcast call site) --
+// also updates lastBigBearStore, so a tab that opens after the fact still
+// sees it (see LastBigBear).
+func (h *HearHandlers) broadcast(e sse.HeardEvent) {
+	h.broadcaster.Broadcast(e)
+	h.lastBigBear.set(e)
 }
 
 // speak synthesizes text via Piper and pushes it to sound_machine,

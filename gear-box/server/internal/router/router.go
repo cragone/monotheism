@@ -24,6 +24,7 @@ func New(distFS fs.FS, synth handlers.Synthesizer, pusher handlers.Pusher, volum
 	api.GET("/volume", volumeHandlers.GetVolume)
 	api.POST("/volume", volumeHandlers.SetVolume)
 	api.GET("/hear-events", eventsHandlers.HearEvents)
+	api.GET("/big-bear/last", hearHandlers.LastBigBear)
 
 	// Not under /api: this is the mic_listener ESP32 pushing audio to us,
 	// the same device-to-server relationship (and LAN-only reach) as

@@ -185,32 +185,26 @@ currently just forwards the body through unchanged. Capped at
 larger body gets 413. Authenticated via `X-Token`, checked against
 `MIC_API_TOKEN` (see above).
 
-**The echo is still here, but `Hear` now also transcribes.** `Hear` still
-pushes the uploaded PCM straight to `esp32.Client.Speak`, the same call
-`/speak` uses, so sound_machine still plays back whatever mic_listener
-recorded — that round trip keeps working standalone, independent of
-whether transcription succeeds. Transcription itself kicks off in a
-background goroutine as soon as the body is read, *independent of
-whether the echo to sound_machine succeeds* (see "Speech-to-text:
-whisper.cpp" below): the mic captured real speech either way, so a
-speaker outage shouldn't also silence the live transcript feed. It
-broadcasts the result to any browser tabs listening on
+**`Hear` never echoes the raw upload to sound_machine.** Earlier versions
+of this did — pushing the uploaded PCM straight to `esp32.Client.Speak`
+unconditionally, so the speaker played back literally everything the mic
+picked up. In practice that meant the speaker playing random ambient
+noise whenever the VAD triggered on something that wasn't speech meant
+for it. The speaker now only ever plays Piper-synthesized speech: a
+`POST /api/speak` request, or a wake-word question's answer (or failure
+apology) from ursus (see "Chat" below) — never the mic's own raw audio,
+wake word or not.
+
+`Hear` reads the body, kicks off transcription in a background goroutine,
+and responds `200` immediately — mic_listener just needs to know its
+upload was received; nothing downstream (transcription, and the whole
+ursus round trip if the wake word matches) should make it wait. Once
+transcribed, the result is broadcast to any browser tabs listening on
 `GET /api/hear-events` (see "Live push: the `/api/hear-events` SSE feed"
-below). The HTTP response back to mic_listener is still gated on the
-echo alone, same as before transcription existed.
-
-This is deliberately fire-and-forget rather than part of the HTTP
-response: mic_listener's firmware has a 15s HTTP client timeout
-(`http.setTimeout(15000)`), and an 8s clip (the VAD's own cap) transcribed
-on CPU isn't guaranteed to fit inside that on an unknown-spec home server
-— especially with Piper synthesis potentially running concurrently on the
-same box. A transcription failure is logged server-side and simply means
-no broadcast happens; it never surfaces as an HTTP error to the mic,
-since the echo already succeeded by the time transcription even starts.
-
-The next step beyond this — actually reasoning about what was heard
-(running an LLM over the transcript, synthesizing a reply with Piper)
-rather than just surfacing the transcript — is still future work.
+below) regardless of whether the wake word was present. A transcription
+failure is logged server-side and simply means no broadcast happens; it
+never surfaces as an HTTP error to the mic, since the response was already
+sent before transcription even starts.
 
 ### Speech-to-text: whisper.cpp
 
@@ -284,15 +278,12 @@ refreshing tab "feel" more complete; that reverses a deliberate choice.
 
 Once an utterance is transcribed (see "Speech-to-text" above), `Hear`
 checks the transcript for a wake phrase (`WAKE_WORD`, default `"big
-bear"`, case-insensitive) before broadcasting it. If found, everything
-after the phrase becomes a question for [ursus](URSUS.md) — gear-box's own
-voice assistant turn, layered on top of the existing mic -> gear-box ->
-speaker echo rather than replacing it:
+bear"`, case-insensitive). If found, everything after the phrase becomes
+a question for [ursus](URSUS.md) — the *only* thing that ever reaches
+sound_machine (see "Wire contract: `POST /hear`" above: there is no raw
+echo, wake word or not):
 
-1. The utterance is echoed to sound_machine and broadcast as a plain
-   `heard` event, exactly as before — the wake-word question is additional
-   audio/processing, not a different path for the same clip.
-2. `internal/ursus.Client` sends the question (with a short steering
+1. `internal/ursus.Client` sends the question (with a short steering
    preamble asking for a terse, markdown-free, spoken-style reply — the
    target is super-badger's `build` agent, a full coding agent with
    tool/shell access, not a plain chat endpoint, so without that nudge it
@@ -300,12 +291,12 @@ speaker echo rather than replacing it:
    default `gear-box-voice`) on ursus, found by name or created on first
    use — its own persistent conversation, separate from whatever the
    `ursus.charlesragone.com` web client's own session is doing.
-3. The call blocks until ursus's agent finishes its turn (`POST
+2. The call blocks until ursus's agent finishes its turn (`POST
    /stations/:id/prompt` — see super-badger's own `server/api/api.go` and
    `server/station/station.go`), then the reply is synthesized with Piper
    (truncated to `piper.MaxTextChars` first — ursus is asked to stay under
    that but a local model won't always listen) and pushed to sound_machine.
-4. Each stage broadcasts its own `/api/hear-events` event — `asked` (just
+3. Each stage broadcasts its own `/api/hear-events` event — `asked` (just
    the question), then `answered` (question + answer) or `answer_failed`
    — so a browser tab can show the exchange live (`BigBearChat.tsx`).
 
@@ -314,9 +305,26 @@ reach ursus just now.") instead of staying silent — this still "closes the
 loop" the mic_listener firmware's own comments describe, just with a
 failure instead of an answer.
 
+**`GET /api/big-bear/last`** returns the single most recent wake-word
+turn (`204` if none yet this server run) — an exception to gear-box's
+usual "retain nothing" posture (see "Live push" below), made specifically
+so the exchange is still readable from a tab opened after the fact, or
+when checking it *because* sound_machine itself might be the thing not
+working. `BigBearChat.tsx` fetches this once on load, then switches to the
+live SSE feed for anything after that.
+
 **Requires the local model server actually running on ursus** —
 `nixllm status`/`nixllm start` on the ursus box (see URSUS.md); a station
 reachable:false there means this will time out, not silently no-op.
+
+**Requires `ca-certificates` in the production image.** `internal/ursus`
+is the first thing in this server to make an outbound HTTPS call, and
+`gear-box/dockerfile`'s final `debian:bookworm-slim` stage ships no CA
+bundle at all — without it, every `Ask` call fails with `x509: certificate
+signed by unknown authority` even though the cert itself is fine. Fixed by
+adding `ca-certificates` alongside `libstdc++6 libgomp1` in that stage; if
+this error ever resurfaces, check that package is still actually in the
+image before assuming anything else is wrong.
 
 ```
 URSUS_BASE_URL=https://ursus-agent-api.charlesragone.com   # super-badger's API, not opencode directly
@@ -368,6 +376,9 @@ same ports).
   a wake-word question's progress through ursus (see "Chat" above). No
   backlog: a client connecting after an event fires sees nothing until the
   next one.
+- `GET /api/big-bear/last` — the most recent wake-word turn as a single
+  `HeardEvent` JSON object, `204` if none yet (see "Chat" above). The one
+  exception to the no-backlog rule above.
 - `POST /hear` — raw PCM from mic_listener (see its wire contract above).
   Not under `/api`: it's device-to-server traffic, not a browser-facing
   endpoint, same as `/speak` is for sound_machine.

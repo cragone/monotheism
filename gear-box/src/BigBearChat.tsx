@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { subscribeHearEvents } from "./api/hearEvents";
+import { subscribeHearEvents, type HeardEvent } from "./api/hearEvents";
 
 interface Turn {
   question: string;
@@ -7,12 +7,32 @@ interface Turn {
   failed: boolean;
 }
 
+function turnFromEvent(e: HeardEvent): Turn {
+  return { question: e.transcript, answer: e.kind === "answered" ? e.answer ?? "" : null, failed: e.kind === "answer_failed" };
+}
+
 // Shows wake-word questions and ursus's answers as they happen, fed by the
-// same /api/hear-events stream ListenPanel reads (see sse.HeardEvent's
-// Kind doc on the server) -- not persisted, same "retain nothing" design
-// as the rest of gear-box: a tab opened after a turn simply never sees it.
+// same /api/hear-events stream ListenPanel reads (see sse.HeardEvent's Kind
+// doc on the server). Unlike ListenPanel, this isn't "retain nothing": the
+// server keeps the single most recent turn in memory (GET
+// /api/big-bear/last) specifically so it's still readable here if you
+// weren't looking at this tab when it happened, or sound_machine itself is
+// what's not working -- the two reasons this was asked for.
 export default function BigBearChat() {
   const [turns, setTurns] = useState<Turn[]>([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/big-bear/last")
+      .then((res) => (res.status === 200 ? res.json() : null))
+      .then((e: HeardEvent | null) => {
+        if (e && !cancelled) setTurns([turnFromEvent(e)]);
+      })
+      .catch(() => {}); // best-effort seed; the live subscription below still works without it
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     return subscribeHearEvents((e) => {
