@@ -15,11 +15,27 @@ import (
 )
 
 // HeardEvent is what gets pushed to connected browsers each time gear-box
-// transcribes a mic_listener utterance. Never retained after Broadcast
+// transcribes a mic_listener utterance, or makes progress on a wake-word
+// question that transcript triggered. Never retained after Broadcast
 // returns -- see package doc.
+//
+// Kind is one of:
+//
+//	heard         every transcribed utterance, wake word or not (the
+//	              original/only event before the ursus loop existed) --
+//	              Transcript + Waveform set, Answer empty.
+//	asked         Transcript held the wake word; everything after it is
+//	              about to be sent to ursus as Transcript here (no
+//	              Waveform -- this isn't a new utterance).
+//	answered      ursus replied -- Transcript is the question again,
+//	              Answer is its reply (now being spoken).
+//	answer_failed ursus couldn't be reached or gave no usable reply --
+//	              Transcript is the question, Answer empty.
 type HeardEvent struct {
+	Kind       string    `json:"kind"`
 	Transcript string    `json:"transcript"`
-	Waveform   []int16   `json:"waveform"`
+	Waveform   []int16   `json:"waveform,omitempty"`
+	Answer     string    `json:"answer,omitempty"`
 	Timestamp  time.Time `json:"timestamp"`
 }
 

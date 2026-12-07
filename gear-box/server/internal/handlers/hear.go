@@ -6,10 +6,12 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/cragone/lorena-teaches-brazilian/gear-box/server/internal/piper"
 	"github.com/cragone/lorena-teaches-brazilian/gear-box/server/internal/sse"
 )
 
@@ -22,6 +24,13 @@ const MaxHearBytes = 882000
 // 15s HTTP timeout (see Hear) -- just a ceiling so a stuck subprocess
 // can't accumulate indefinitely across repeated utterances.
 const transcribeTimeout = 20 * time.Second
+
+// askTimeout bounds one wake-word-triggered round trip to ursus: station
+// lookup/create plus a full agent turn on a local model, which (see
+// ursus.Client) can run well past a typical API call if the agent reaches
+// for a tool. Independent of transcribeTimeout -- this only starts once a
+// wake word is actually found in that utterance's transcript.
+const askTimeout = 100 * time.Second
 
 // waveformPoints is the fixed size of the downsampled amplitude envelope
 // sent to the frontend for visualization -- small enough to keep the SSE
@@ -42,19 +51,34 @@ type Broadcaster interface {
 	Broadcast(event sse.HeardEvent)
 }
 
+// Asker is the subset of ursus.Client the handlers need, defined here so
+// tests can supply a mock instead of reaching the real ursus API.
+type Asker interface {
+	Ask(ctx context.Context, question string) (string, error)
+}
+
 // HearHandlers receives raw PCM audio pushed by the mic_listener ESP32,
 // pushes it straight to the sound_machine ESP32 to play back, and -- once
 // that echo has succeeded -- transcribes it in the background and
 // broadcasts the result to any browser tabs listening on /api/hear-events.
+// If the transcript contains wakeWord, everything after it is treated as
+// a question for ursus, and its answer is spoken back through the same
+// Pusher once it replies (see askAndSpeak).
 type HearHandlers struct {
 	esp32       Pusher
+	synth       Synthesizer
 	transcriber Transcriber
 	broadcaster Broadcaster
+	asker       Asker
 	token       string
+	wakeWord    string
 }
 
-func NewHearHandlers(pusher Pusher, transcriber Transcriber, broadcaster Broadcaster, token string) *HearHandlers {
-	return &HearHandlers{esp32: pusher, transcriber: transcriber, broadcaster: broadcaster, token: token}
+func NewHearHandlers(pusher Pusher, synth Synthesizer, transcriber Transcriber, broadcaster Broadcaster, asker Asker, token, wakeWord string) *HearHandlers {
+	return &HearHandlers{
+		esp32: pusher, synth: synth, transcriber: transcriber,
+		broadcaster: broadcaster, asker: asker, token: token, wakeWord: wakeWord,
+	}
 }
 
 func (h *HearHandlers) Hear(c *gin.Context) {
@@ -106,10 +130,81 @@ func (h *HearHandlers) transcribeAndBroadcast(pcm []byte) {
 	}
 
 	h.broadcaster.Broadcast(sse.HeardEvent{
+		Kind:       "heard",
 		Transcript: text,
 		Waveform:   downsampleWaveform(pcm, waveformPoints),
 		Timestamp:  time.Now(),
 	})
+
+	// This utterance was also already echoed straight to sound_machine
+	// (see Hear) before transcription even started -- deliberately: an
+	// 8s capture plus a CPU whisper pass is real added latency, and
+	// delaying the existing "closes the loop" echo until we know whether
+	// this was a wake-word question would make every utterance, not just
+	// ones meant for ursus, wait on that. ursus's answer (if any) is
+	// spoken as a second, separate clip after the echo, not instead of it.
+	if question, ok := extractWakeWordQuestion(text, h.wakeWord); ok {
+		h.askAndSpeak(question)
+	}
+}
+
+// extractWakeWordQuestion reports whether transcript contains wakeWord
+// (case-insensitive), and if so, the non-empty text after it -- trimmed,
+// with the leading punctuation people naturally address it with ("big
+// bear, what time is it") stripped so it doesn't start the question sent
+// to ursus. ok is false (not just question == "") for an empty wakeWord,
+// no match, or a match with nothing meaningful after it (just the wake
+// phrase alone, or trailing punctuation).
+func extractWakeWordQuestion(transcript, wakeWord string) (question string, ok bool) {
+	if wakeWord == "" {
+		return "", false
+	}
+	idx := strings.Index(strings.ToLower(transcript), strings.ToLower(wakeWord))
+	if idx == -1 {
+		return "", false
+	}
+	rest := strings.TrimSpace(strings.TrimLeft(transcript[idx+len(wakeWord):], " ,:.-"))
+	return rest, rest != ""
+}
+
+// askAndSpeak sends question to ursus and, once it replies, synthesizes
+// and speaks the answer -- broadcasting progress at each stage so the web
+// UI can show the exchange live (see sse.HeardEvent's Kind doc).
+func (h *HearHandlers) askAndSpeak(question string) {
+	ctx, cancel := context.WithTimeout(context.Background(), askTimeout)
+	defer cancel()
+
+	h.broadcaster.Broadcast(sse.HeardEvent{Kind: "asked", Transcript: question, Timestamp: time.Now()})
+
+	answer, err := h.asker.Ask(ctx, question)
+	if err != nil {
+		log.Printf("warn: ursus ask failed: %v", err)
+		h.broadcaster.Broadcast(sse.HeardEvent{Kind: "answer_failed", Transcript: question, Timestamp: time.Now()})
+		h.speak(ctx, "Sorry, I couldn't reach ursus just now.")
+		return
+	}
+
+	h.broadcaster.Broadcast(sse.HeardEvent{Kind: "answered", Transcript: question, Answer: answer, Timestamp: time.Now()})
+	h.speak(ctx, answer)
+}
+
+// speak synthesizes text via Piper and pushes it to sound_machine,
+// truncating to piper.MaxTextChars first -- ursus is steered toward a
+// short reply (see ursus.Client.Ask) but a local model won't always
+// listen, and Synthesize flatly rejects anything over that cap rather
+// than truncating it itself.
+func (h *HearHandlers) speak(ctx context.Context, text string) {
+	if len(text) > piper.MaxTextChars {
+		text = text[:piper.MaxTextChars]
+	}
+	pcm, err := h.synth.Synthesize(ctx, text)
+	if err != nil {
+		log.Printf("warn: synth failed: %v", err)
+		return
+	}
+	if err := h.esp32.Speak(ctx, pcm); err != nil {
+		log.Printf("warn: speak failed: %v", err)
+	}
 }
 
 // downsampleWaveform buckets mono 16-bit signed little-endian PCM into a

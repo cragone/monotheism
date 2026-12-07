@@ -50,6 +50,16 @@ spec:
                 secretKeyRef:
                   name: gear-box-mic-token
                   key: token
+            - name: URSUS_API_TOKEN
+              # Bearer token for ursus-agent-api.charlesragone.com (see
+              # URSUS.md and GEAR-BOX.md's "Chat" section) -- read from
+              # /etc/ursus-agent/public-web-token on the ursus box itself,
+              # the Secret is created out-of-band on the host (never
+              # committed here), same pattern as gear-box-mic-token above.
+              valueFrom:
+                secretKeyRef:
+                  name: gear-box-ursus-token
+                  key: token
           readinessProbe:
             httpGet:
               path: /api/health
