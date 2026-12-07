@@ -75,20 +75,25 @@ there's no separate "plain chat" (`llama-server`'s own bundled web UI isn't
 publicly exposed; it stays loopback-only at `127.0.0.1:8080`, used only by
 opencode on the same host).
 
-Fronted at two hostnames, both behind `vecna-basic-auth` (same login as
-vecna/gear-box), via `kubernetes/ursus-production.yaml` (Service + manually-
-maintained Endpoints — ursus isn't a pod in bw-server's cluster, so there's
-no Deployment, just a pointer at `192.168.1.104` over the LAN) and
-`kubernetes/ursus-ingress.yaml` (the two IngressRoutes):
+Fronted at two hostnames via `kubernetes/ursus-production.yaml` (Service +
+manually-maintained Endpoints — ursus isn't a pod in bw-server's cluster,
+so there's no Deployment, just a pointer at `192.168.1.104` over the LAN)
+and `kubernetes/ursus-ingress.yaml` (the two IngressRoutes):
 
-- `ursus.charlesragone.com` — the static web/mobile client (port 8081). This
-  is the one you actually open.
+- `ursus.charlesragone.com` — the static web/mobile client (port 8081),
+  behind `vecna-basic-auth` (same login as vecna/gear-box). This is the
+  one you actually open.
 - `ursus-agent-api.charlesragone.com` — super-badger's own API (port 8082).
   The web client needs this as a second hostname rather than a same-origin
   path: it has no default server URL (by design — it's meant to be pointed
   at any super-badger server) and calls the API cross-origin (CORS is wide
-  open there on purpose). You won't visit this one directly except to
-  configure it below.
+  open there on purpose). **No BasicAuth here** — Traefik's auth middleware
+  would intercept the browser's CORS preflight too and answer it with a
+  bare 401 and no CORS headers, which the browser treats as a blocked
+  request (every `fetch()` from the web client then fails with "TypeError:
+  Failed to fetch" before super-badger's own router ever sees it, which is
+  exactly the bug that shipped briefly before this was caught). The API's
+  own Bearer-token check gates it instead — see below.
 
 Apply both manifests on the bw server (`192.168.1.91`) after pulling this
 repo there:
