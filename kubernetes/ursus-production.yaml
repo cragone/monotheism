@@ -1,8 +1,12 @@
-# ursus (the GPU rig, see URSUS.md) runs its own llama-server directly on
-# the box, not as a pod in this cluster -- there's no Deployment here, just
-# a Service + manually-maintained Endpoints pointing at it over the LAN
-# (192.168.1.104:8080), the same way Traefik fronts any other backend. If
-# ursus's LAN IP ever changes, update the Endpoints address below.
+# ursus's one public chat surface: super-badger's own client (opencode-backed
+# coding agent -- chat, shell, and internet access in one, not a separate
+# plain-model chat) running directly on the ursus GPU rig, not as a pod in
+# this cluster -- there's no Deployment here, just a Service + manually-
+# maintained Endpoints pointing at it over the LAN (192.168.1.104). Two
+# ports: the static web/mobile client (8081) and super-badger's own API
+# (8082), which the web client calls cross-origin (CORS is wide open there
+# by design, and the web client has no default server URL -- see URSUS.md).
+# If ursus's LAN IP ever changes, update the Endpoints addresses below.
 apiVersion: v1
 kind: Service
 metadata:
@@ -10,8 +14,12 @@ metadata:
   namespace: default
 spec:
   ports:
-    - port: 80
-      targetPort: 8080
+    - name: web
+      port: 8081
+      targetPort: 8081
+    - name: api
+      port: 8082
+      targetPort: 8082
 ---
 apiVersion: v1
 kind: Endpoints
@@ -22,4 +30,7 @@ subsets:
   - addresses:
       - ip: 192.168.1.104
     ports:
-      - port: 8080
+      - name: web
+        port: 8081
+      - name: api
+        port: 8082

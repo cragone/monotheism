@@ -42,11 +42,10 @@ let
   nixllmLaunch = pkgs.writeShellScript "nixllm-launch" ''
     set -euo pipefail
 
-    # 0.0.0.0, not loopback: bw-server's k3s reaches this directly over the
-    # LAN to front it at ursus.charlesragone.com (see kubernetes/ursus-ingress.yaml
-    # in monotheism), the same way vecna/gear-box front their own home-LAN
-    # services. Gated by that ingress's BasicAuth, not by anything here.
-    NIXLLM_HOST="0.0.0.0"
+    # Loopback only: the public chat surface is super-badger's own client
+    # (ursus.charlesragone.com -> port 8081), not llama-server directly --
+    # opencode reaches this on the same host, nothing external needs to.
+    NIXLLM_HOST="127.0.0.1"
     NIXLLM_PORT="${defPort}"
     NIXLLM_CTX="8192"
     NIXLLM_NGL="999"
@@ -332,10 +331,11 @@ in
   ];
 
   services.openssh.enable = true;
-  # 8080: llama-server's own API + built-in chat web UI, fronted at
-  # ursus.charlesragone.com (BasicAuth-gated there, not here -- same LAN-trust
-  # model as 8081/8082 below and as vecna/gear-box's own NodePorts).
-  networking.firewall.allowedTCPPorts = [ 22 8080 8081 8082 ];
+  # 8081/8082: super-badger's web client + API, fronted publicly at
+  # ursus.charlesragone.com / ursus-agent-api.charlesragone.com (BasicAuth-
+  # gated there, not here -- same LAN-trust model as vecna/gear-box's own
+  # NodePorts). llama-server (8080) stays loopback-only -- see above.
+  networking.firewall.allowedTCPPorts = [ 22 8081 8082 ];
 
   system.stateVersion = "26.05";
 
@@ -418,10 +418,9 @@ EOF
   # super-galleon upstream -- services.superbadger still works, it's kept
   # as a compatibility alias): a control plane for coding agents, using the
   # already-running llama-server as the model backend (opencodeModelId/
-  # opencodeConfig above). API + web client are on the home LAN (see the
-  # firewall rule above). llama-server (8080) is also now reachable the same
-  # way, fronted publicly at ursus.charlesragone.com for a plain chat UI --
-  # see URSUS.md.
+  # opencodeConfig above). This -- not llama-server directly -- is the one
+  # public chat surface: web client fronted at ursus.charlesragone.com, API
+  # at ursus-agent-api.charlesragone.com. See URSUS.md.
   #
   # Not done here, since both need the service actually running first:
   #   - verify opencode actually reads opencodeHome's config (HOME

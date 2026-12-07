@@ -1,9 +1,10 @@
-# BasicAuth-protected Traefik route for ursus.charlesragone.com -- llama-server's
-# built-in chat web UI + OpenAI-compatible API, running on the ursus GPU rig
-# (see URSUS.md), reached via the same Cloudflare Tunnel on the bw-server
-# host as vecna/gear-box. Deliberately reuses vecna's existing
-# vecna-basic-auth Middleware/Secret by name rather than creating a new one
-# -- one set of credentials unlocks all three home-LAN apps. See
+# BasicAuth-protected Traefik routes for ursus.charlesragone.com (super-
+# badger's web/mobile client) and ursus-agent-api.charlesragone.com (its
+# API, called cross-origin from the web client -- see URSUS.md and
+# kubernetes/ursus-production.yaml), reached via the same Cloudflare Tunnel
+# on the bw-server host as vecna/gear-box. Deliberately reuses vecna's
+# existing vecna-basic-auth Middleware/Secret by name rather than creating
+# a new one -- one set of credentials unlocks all these home-LAN apps. See
 # kubernetes/vecna-ingress.yaml for how that Secret is created on the host.
 apiVersion: traefik.io/v1alpha1
 kind: IngressRoute
@@ -25,4 +26,12 @@ spec:
         - name: vecna-basic-auth
       services:
         - name: prod-ursus-service
-          port: 80
+          port: 8081
+    - match: Host(`ursus-agent-api.charlesragone.com`)
+      kind: Rule
+      priority: 10
+      middlewares:
+        - name: vecna-basic-auth
+      services:
+        - name: prod-ursus-service
+          port: 8082
