@@ -318,19 +318,33 @@ live SSE feed for anything after that.
 reachable:false there means this will time out, not silently no-op.
 
 **Requires `ca-certificates` in the production image.** `internal/ursus`
-is the first thing in this server to make an outbound HTTPS call, and
+was the first thing in this server to make an outbound HTTPS call, and
 `gear-box/dockerfile`'s final `debian:bookworm-slim` stage ships no CA
-bundle at all — without it, every `Ask` call fails with `x509: certificate
-signed by unknown authority` even though the cert itself is fine. Fixed by
+bundle at all — without it, every `Ask` call failed with `x509: certificate
+signed by unknown authority` even though the cert itself was fine. Fixed by
 adding `ca-certificates` alongside `libstdc++6 libgomp1` in that stage; if
 this error ever resurfaces, check that package is still actually in the
 image before assuming anything else is wrong.
 
+**`URSUS_BASE_URL` is ursus's direct LAN address, not its public
+hostname.** `ursus-agent-api.charlesragone.com` goes through a Cloudflare
+Tunnel, which enforces its own ~100s edge timeout (a `524`) *regardless*
+of whatever timeout gear-box's own HTTP client is given — and a local
+7B model's own agent turn (`POST /stations/:id/prompt`, see above) can
+legitimately take longer than that, especially past a cold cache or if
+the agent reaches for a tool. Confirmed (`exec`'d into the running pod):
+plain `http://192.168.1.104:8082` reaches ursus directly, no TLS, no
+Cloudflare hop, and resolves in well under a second once the session's
+context is warm. Unlike mic_listener's ESP32 (see "Reaching gear-box"
+above), there's no known LAN-isolation issue forcing gear-box onto the
+public hostname instead — both it and ursus are normal hosts on the same
+home LAN, so there's no reason not to use the direct path.
+
 ```
-URSUS_BASE_URL=https://ursus-agent-api.charlesragone.com   # super-badger's API, not opencode directly
-URSUS_API_TOKEN=<bearer token>                              # /etc/ursus-agent/public-web-token on the ursus box
-URSUS_STATION_NAME=gear-box-voice                            # created on first use if it doesn't exist
-WAKE_WORD="big bear"                                          # empty disables the whole loop
+URSUS_BASE_URL=http://192.168.1.104:8082   # direct LAN, not the Cloudflare-tunneled public hostname (see above)
+URSUS_API_TOKEN=<bearer token>               # /etc/ursus-agent/public-web-token on the ursus box
+URSUS_STATION_NAME=gear-box-voice             # created on first use if it doesn't exist
+WAKE_WORD="big bear"                           # empty disables the whole loop
 ```
 
 In production, `URSUS_API_TOKEN` is a Kubernetes Secret, same pattern as
