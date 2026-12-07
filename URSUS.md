@@ -104,13 +104,27 @@ entries (both `-> http://localhost:80`) to `~/.cloudflared/config.yml` on
 the bw server, `cloudflared tunnel route dns vecna-bw-server <hostname>` for
 each, then restart the tunnel (`systemctl restart cloudflared-tunnel`).
 
-First time: open `https://ursus.charlesragone.com`, go to Settings, and set
-the server URL to `https://ursus-agent-api.charlesragone.com` plus an auth
-token from `sudo badger token generate <label>` on the box (shown once at
-creation — the API stays wide open until at least one token exists, so
-this is also what turns auth on in the first place). This is a second,
-independent gate behind the BasicAuth login above: it protects something
-that can execute arbitrary shell commands, so don't skip it.
+Auto-configured — no per-device setup: `ursusAgentWebDefaults` in
+`configuration.nix` injects a small script into the served `index.html`
+that seeds a new visitor's browser with the server URL and a token (only
+if Settings hasn't already been customized, so it never clobbers a
+visitor's own changes). The token itself is never written to this repo —
+it's read at activation time from `/etc/ursus-agent/public-web-token` on
+the box, same pattern as every other secret here (vecna's htpasswd,
+super-argus's JWT secret, ...). Create it once by hand:
+
+```sh
+sudo install -Dm600 <(sudo badger token generate public-web | head -1) \
+  /etc/ursus-agent/public-web-token
+```
+
+(`badger token generate` also turns auth on in the first place — the API
+stays wide open until at least one token exists.) This collapses the
+API's own token gate into the BasicAuth login above: anyone past
+`vecna-basic-auth` now gets shell access automatically, with no second
+step to type through. That's fine for one personal login; if this box
+ever gets a wider audience, pull that file and go back to pasting a
+per-device token into Settings instead.
 
 Mullvad VPN is enabled through super-badger's own module
 (`services.superbadger.mullvad.enable`), controllable via its `/mullvad/*`
