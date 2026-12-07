@@ -50,9 +50,21 @@ spec:
                 secretKeyRef:
                   name: gear-box-mic-token
                   key: token
+            - name: URSUS_BASE_URL
+              # The direct LAN address (see URSUS.md), not the public
+              # ursus-agent-api.charlesragone.com hostname -- that goes
+              # through a Cloudflare Tunnel, which enforces its own ~100s
+              # edge timeout (524) independent of any client-side timeout
+              # gear-box sets, and a local model's own agent turn can
+              # legitimately take longer than that. Confirmed working
+              # (plain HTTP, no TLS) directly from this pod; unlike
+              # mic_listener's ESP32, there's no known LAN-isolation issue
+              # forcing gear-box onto the public hostname instead -- both
+              # it and ursus are normal hosts on the same home LAN.
+              value: "http://192.168.1.104:8082"
             - name: URSUS_API_TOKEN
-              # Bearer token for ursus-agent-api.charlesragone.com (see
-              # URSUS.md and GEAR-BOX.md's "Chat" section) -- read from
+              # Bearer token for ursus's own API (see URSUS.md and
+              # GEAR-BOX.md's "Chat" section) -- read from
               # /etc/ursus-agent/public-web-token on the ursus box itself,
               # the Secret is created out-of-band on the host (never
               # committed here), same pattern as gear-box-mic-token above.
