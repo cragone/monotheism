@@ -438,4 +438,57 @@ EOF
   };
 
   systemd.services.opencode-serve.environment.HOME = opencodeHome;
+
+  # Seeds every visitor's browser with the server URL + an auth token so
+  # nobody has to paste either into Settings by hand on a new device/
+  # browser -- settings.ts only ever *reads* localStorage on load
+  # ({...DEFAULTS, ...saved}), so this just has to write that same key
+  # before the app's own JS runs, and only if nothing's there yet (so a
+  # visitor who already customized Settings isn't silently overwritten).
+  # The storage key and the plain-localStorage (no prefix) behavior both
+  # come straight from @react-native-async-storage/async-storage's web
+  # fallback, which this app pins at 1.24.0 -- see its AsyncStorage.js.
+  #
+  # The token itself is never written here or anywhere else in this repo:
+  # it's read from /etc/ursus-agent/public-web-token at *activation* time,
+  # same pattern as every other secret in this repo (vecna's htpasswd,
+  # super-argus's JWT secret, ...) -- create it once by hand:
+  #   sudo install -Dm600 <(sudo badger token generate public-web | head -1) \
+  #     /etc/ursus-agent/public-web-token
+  #
+  # Collapses the API's own token gate into the ingress BasicAuth gate
+  # below it -- anyone past vecna-basic-auth now gets shell access with no
+  # second step. Fine for one personal login; revisit if this box ever
+  # gets a wider audience.
+  #
+  # super-badger's own activation script (superbadgerBuild) rebuilds
+  # /var/lib/superbadger/web from scratch on every switch (rm -rf + mv),
+  # so this has to run after it and reapply every time too -- ordered via
+  # `deps`, not a one-shot systemd unit, since it's filesystem state the
+  # upstream script would otherwise immediately clobber.
+  system.activationScripts.ursusAgentWebDefaults = {
+    deps = [ "superbadgerBuild" ];
+    text = ''
+      webDir=/var/lib/superbadger/web
+      tokenFile=/etc/ursus-agent/public-web-token
+      if [ -f "$webDir/index.html" ] && [ -s "$tokenFile" ]; then
+        token="$(cat "$tokenFile")"
+        cat > "$webDir/ursus-agent-defaults.js" <<JS
+      (function () {
+        try {
+          if (!localStorage.getItem('superbadger.settings.v1')) {
+            localStorage.setItem('superbadger.settings.v1', JSON.stringify({
+              serverUrl: 'https://ursus-agent-api.charlesragone.com',
+              authToken: '$token'
+            }));
+          }
+        } catch (e) {}
+      })();
+JS
+        ${pkgs.gnused}/bin/sed -i \
+          's#</head>#<script src="/ursus-agent-defaults.js"></script></head>#' \
+          "$webDir/index.html"
+      fi
+    '';
+  };
 }
