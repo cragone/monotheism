@@ -1,11 +1,20 @@
-# BasicAuth-protected Traefik routes for ursus.charlesragone.com (super-
-# badger's web/mobile client) and ursus-agent-api.charlesragone.com (its
-# API, called cross-origin from the web client -- see URSUS.md and
+# Traefik routes for ursus.charlesragone.com (super-badger's web/mobile
+# client) and ursus-agent-api.charlesragone.com (its API, called cross-
+# origin from the web client -- see URSUS.md and
 # kubernetes/ursus-production.yaml), reached via the same Cloudflare Tunnel
-# on the bw-server host as vecna/gear-box. Deliberately reuses vecna's
-# existing vecna-basic-auth Middleware/Secret by name rather than creating
-# a new one -- one set of credentials unlocks all these home-LAN apps. See
-# kubernetes/vecna-ingress.yaml for how that Secret is created on the host.
+# on the bw-server host as vecna/gear-box.
+#
+# Only the web route carries vecna-basic-auth (reusing vecna's existing
+# Middleware/Secret by name rather than creating a new one -- one set of
+# credentials unlocks all these home-LAN apps; see kubernetes/vecna-ingress.yaml
+# for how that Secret is created on the host). The API route deliberately
+# has NO BasicAuth: Traefik's auth middleware intercepts the browser's CORS
+# preflight (OPTIONS) too and answers it with a bare 401 and no CORS
+# headers, which the browser treats as a blocked request -- every fetch()
+# from the web client (a different origin) then fails with "TypeError:
+# Failed to fetch" before super-badger's own CORS-enabled router ever sees
+# it. The API's own Bearer-token check (see URSUS.md) is what actually
+# gates it instead.
 apiVersion: traefik.io/v1alpha1
 kind: IngressRoute
 metadata:
@@ -30,8 +39,6 @@ spec:
     - match: Host(`ursus-agent-api.charlesragone.com`)
       kind: Rule
       priority: 10
-      middlewares:
-        - name: vecna-basic-auth
       services:
         - name: prod-ursus-service
           port: 8082
