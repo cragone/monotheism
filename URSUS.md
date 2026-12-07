@@ -78,6 +78,33 @@ Mullvad VPN is enabled through super-badger's own module
 (`services.superbadger.mullvad.enable`), controllable via its `/mullvad/*`
 API endpoints.
 
+## Coding agent — ursus-agent.charlesragone.com
+
+The plain chat above is just the model with no tools. super-badger's own
+client is a real coding agent on top of the same model: opencode running
+with bash, git, curl, nix, grep/sed/etc. on its PATH, so it can run shell
+commands and reach the internet. It's fronted the same way as the plain
+chat, but needs two hostnames since the web client has no default server
+URL (by design — it's meant to be pointed at any super-badger server) and
+calls the API cross-origin (CORS is wide open there on purpose):
+
+- `ursus-agent.charlesragone.com` — the static web/mobile client (port 8081).
+- `ursus-agent-api.charlesragone.com` — super-badger's own API (port 8082),
+  which the web client calls directly.
+
+Both behind `vecna-basic-auth`, same login as everything else. Manifests:
+`kubernetes/ursus-agent-production.yaml` (Service + Endpoints, same
+out-of-cluster pattern as `ursus-production.yaml`) and
+`kubernetes/ursus-agent-ingress.yaml` (the two IngressRoutes).
+
+First time: open `https://ursus-agent.charlesragone.com`, go to Settings,
+and set the server URL to `https://ursus-agent-api.charlesragone.com` plus
+an auth token from `sudo badger token generate <label>` on the box (shown
+once at creation — the API stays wide open until at least one token
+exists, so this is also what turns auth on in the first place). This is a
+second, independent gate behind the BasicAuth login above: it protects
+something that can execute arbitrary shell commands, so don't skip it.
+
 ## Chat UI — ursus.charlesragone.com
 
 `llama-server` ships its own chat web UI (and OpenAI-compatible API) at `/`
