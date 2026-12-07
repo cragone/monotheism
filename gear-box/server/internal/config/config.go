@@ -15,6 +15,16 @@ type Config struct {
 
 	WhisperBinary    string
 	WhisperModelPath string
+
+	UrsusBaseURL     string
+	UrsusAPIToken    string
+	UrsusStationName string
+
+	// WakeWord gates the mic -> ursus -> speaker loop: a heard utterance's
+	// transcript must contain this phrase before anything after it is
+	// treated as a question and sent to ursus. Empty disables the loop
+	// entirely (every utterance is just echoed and transcribed, as before).
+	WakeWord string
 }
 
 func Load() Config {
@@ -34,6 +44,20 @@ func Load() Config {
 
 		WhisperBinary:    getenv("WHISPER_BINARY", "whisper-cli"),
 		WhisperModelPath: getenv("WHISPER_MODEL_PATH", "/models/whisper-base.en.bin"),
+
+		// See URSUS.md: ursus-agent-api.charlesragone.com is super-badger's
+		// own control-plane API (station CRUD + opencode passthrough), not
+		// opencode directly, gated by a Bearer token (never committed --
+		// read from /etc/ursus-agent/public-web-token on the ursus box
+		// itself). gear-box gets its own dedicated station (by name, created
+		// on first use) rather than sharing the one the ursus.charlesragone.com
+		// web client uses, so a voice question never shows up in -- or
+		// derails -- that separate conversation.
+		UrsusBaseURL:     getenv("URSUS_BASE_URL", "https://ursus-agent-api.charlesragone.com"),
+		UrsusAPIToken:    getenv("URSUS_API_TOKEN", ""),
+		UrsusStationName: getenv("URSUS_STATION_NAME", "gear-box-voice"),
+
+		WakeWord: getenv("WAKE_WORD", "big bear"),
 	}
 }
 

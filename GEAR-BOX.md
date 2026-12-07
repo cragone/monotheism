@@ -280,6 +280,61 @@ this package is explicitly not a revival of the old `internal/history/ring.go`
 removed in a previous commit — don't add a buffer here to make a
 refreshing tab "feel" more complete; that reverses a deliberate choice.
 
+### Chat: the "big bear" wake word -> ursus
+
+Once an utterance is transcribed (see "Speech-to-text" above), `Hear`
+checks the transcript for a wake phrase (`WAKE_WORD`, default `"big
+bear"`, case-insensitive) before broadcasting it. If found, everything
+after the phrase becomes a question for [ursus](URSUS.md) — gear-box's own
+voice assistant turn, layered on top of the existing mic -> gear-box ->
+speaker echo rather than replacing it:
+
+1. The utterance is echoed to sound_machine and broadcast as a plain
+   `heard` event, exactly as before — the wake-word question is additional
+   audio/processing, not a different path for the same clip.
+2. `internal/ursus.Client` sends the question (with a short steering
+   preamble asking for a terse, markdown-free, spoken-style reply — the
+   target is super-badger's `build` agent, a full coding agent with
+   tool/shell access, not a plain chat endpoint, so without that nudge it
+   answers like one) to a **dedicated station** (`URSUS_STATION_NAME`,
+   default `gear-box-voice`) on ursus, found by name or created on first
+   use — its own persistent conversation, separate from whatever the
+   `ursus.charlesragone.com` web client's own session is doing.
+3. The call blocks until ursus's agent finishes its turn (`POST
+   /stations/:id/prompt` — see super-badger's own `server/api/api.go` and
+   `server/station/station.go`), then the reply is synthesized with Piper
+   (truncated to `piper.MaxTextChars` first — ursus is asked to stay under
+   that but a local model won't always listen) and pushed to sound_machine.
+4. Each stage broadcasts its own `/api/hear-events` event — `asked` (just
+   the question), then `answered` (question + answer) or `answer_failed`
+   — so a browser tab can show the exchange live (`BigBearChat.tsx`).
+
+A failed/unreachable ursus speaks a short apology ("Sorry, I couldn't
+reach ursus just now.") instead of staying silent — this still "closes the
+loop" the mic_listener firmware's own comments describe, just with a
+failure instead of an answer.
+
+**Requires the local model server actually running on ursus** —
+`nixllm status`/`nixllm start` on the ursus box (see URSUS.md); a station
+reachable:false there means this will time out, not silently no-op.
+
+```
+URSUS_BASE_URL=https://ursus-agent-api.charlesragone.com   # super-badger's API, not opencode directly
+URSUS_API_TOKEN=<bearer token>                              # /etc/ursus-agent/public-web-token on the ursus box
+URSUS_STATION_NAME=gear-box-voice                            # created on first use if it doesn't exist
+WAKE_WORD="big bear"                                          # empty disables the whole loop
+```
+
+In production, `URSUS_API_TOKEN` is a Kubernetes Secret, same pattern as
+`MIC_API_TOKEN` above:
+```
+sudo k3s kubectl -n default create secret generic gear-box-ursus-token \
+  --from-literal=token="$(sudo ssh nixos@192.168.1.104 cat /etc/ursus-agent/public-web-token)"
+```
+`kubernetes/gear-box-production.yaml` references it by name
+(`secretKeyRef`) — it must be the same token value that file reads on the
+ursus box itself.
+
 ## Local dev (no Docker)
 
 `gear-box/flake.nix` / `gear-box/shell.nix` (`nix develop` or `nix-shell`
@@ -307,9 +362,12 @@ same ports).
   Piper and pushes the result to the ESP32. Nothing about the text is
   retained afterward.
 - `GET /api/health`
-- `GET /api/hear-events` — SSE stream of `{transcript, waveform, timestamp}`
-  for each transcribed utterance (see "Live push" above). No backlog: a
-  client connecting after an event fires sees nothing until the next one.
+- `GET /api/hear-events` — SSE stream of
+  `{kind, transcript, waveform?, answer?, timestamp}` events: `heard` for
+  each transcribed utterance, plus `asked`/`answered`/`answer_failed` for
+  a wake-word question's progress through ursus (see "Chat" above). No
+  backlog: a client connecting after an event fires sees nothing until the
+  next one.
 - `POST /hear` — raw PCM from mic_listener (see its wire contract above).
   Not under `/api`: it's device-to-server traffic, not a browser-facing
   endpoint, same as `/speak` is for sound_machine.
@@ -320,6 +378,10 @@ same ports).
 - `gear-box/server/` — Go+Gin backend. No GORM/SQLite/migrations — this is
   the one deliberate scope-cut from vecna's stack, since there's no
   persistent state worth a database here.
+- `gear-box/server/internal/ursus/` — client for the "big bear" wake-word
+  chat's ursus calls (see "Chat" above). Not opencode's own API, and not
+  vendoring any of [URSUS.md](URSUS.md)'s `super-badger` — just an HTTP
+  client for its control-plane routes.
 - `gear-box/firmware/sound_machine/` — the speaker's ESP32-S3 Arduino sketch.
 - `gear-box/firmware/mic_listener/` — the mic's ESP32-S3 Arduino sketch.
 - `docker-compose.yml` service: `gear-box` — reads `ESP32_HOST` from the

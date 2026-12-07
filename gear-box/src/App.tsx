@@ -1,6 +1,7 @@
 import SpeakForm from "./SpeakForm";
 import VolumeControl from "./VolumeControl";
 import ListenPanel from "./ListenPanel";
+import BigBearChat from "./BigBearChat";
 
 export default function App() {
   return (
@@ -11,6 +12,7 @@ export default function App() {
         <VolumeControl />
         <div className="divider" />
         <ListenPanel />
+        <BigBearChat />
       </div>
     </div>
   );

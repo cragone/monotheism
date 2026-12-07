@@ -1,6 +1,13 @@
+// kind distinguishes a plain transcribed utterance from a wake-word
+// question's progress through ursus -- see the server's sse.HeardEvent
+// doc. Older/absent kind ("") is "heard", for back-compat.
+export type HeardEventKind = "" | "heard" | "asked" | "answered" | "answer_failed";
+
 export interface HeardEvent {
+  kind: HeardEventKind;
   transcript: string;
-  waveform: number[];
+  waveform?: number[];
+  answer?: string;
   timestamp: string;
 }
 
