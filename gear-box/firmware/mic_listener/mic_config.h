@@ -2,18 +2,25 @@
 
 #include <ESP_I2S.h>
 
-// ---- I2S microphone wiring (ESP32-S3-WROOM-2, octal flash/PSRAM) ----
-// VDD -> 3V3 (never 5V), GND -> GND, L/R/SEL -> GND (left channel).
-// Avoid GPIO 26-37 (octal flash/PSRAM), strapping pins 0/3/45/46, and the
-// USB pins 19/20 -- the defaults below steer clear of all of them.
+// ---- I2S microphone wiring (ESP32-S3-N16R8 dev board + SPH0645) ----
+// Mic 3V -> 3V3 (never 5V), GND -> GND, SEL -> GND (left channel).
+// Avoid GPIO 26-37 (flash + octal PSRAM), strapping pins 0/3/45/46, and the
+// USB pins 19/20 -- the pins below steer clear of all of them.
 #ifndef MIC_BCLK_PIN
-#define MIC_BCLK_PIN 5 // SCK / BCLK
-#endif
-#ifndef MIC_WS_PIN
-#define MIC_WS_PIN 4 // WS / LRCL
+#define MIC_BCLK_PIN 4 // Mic BCLK -> GPIO 4 (I2S bck)
 #endif
 #ifndef MIC_DIN_PIN
-#define MIC_DIN_PIN 6 // SD / DOUT (mic's output, this chip's input)
+#define MIC_DIN_PIN 5 // Mic DOUT -> GPIO 5 (I2S data_in; mic's output, this chip's input)
+#endif
+#ifndef MIC_WS_PIN
+#define MIC_WS_PIN 6 // Mic LRCL -> GPIO 6 (I2S ws)
+#endif
+
+// Serial level meter: print peak + RMS of the live mic signal every
+// MIC_LEVEL_PRINT_MS so you can confirm the mic works by making noise.
+// Set MIC_LEVEL_PRINT_MS to 0 to turn it off.
+#ifndef MIC_LEVEL_PRINT_MS
+#define MIC_LEVEL_PRINT_MS 250
 #endif
 
 // 22050Hz matches sound_machine's fixed I2S playback rate (and
@@ -23,8 +30,8 @@
 #define MIC_SAMPLE_RATE 22050
 #endif
 
-// Most small round I2S MEMS breakouts (SPH0645/ICS-43434/INMP441-style)
-// ship 24-bit data left-justified in a 32-bit I2S slot, not real 16-bit
+// SPH0645 (and similar I2S MEMS breakouts) output an 18-bit sample
+// left-justified in a 32-bit I2S slot, not real 16-bit
 // audio, so the driver is configured for the full 32-bit slot and mic.cpp
 // shifts the result down to 16 bits afterward (see MIC_SAMPLE_SHIFT).
 // Asking the driver for a 16-bit slot directly would read the wrong 16
@@ -33,11 +40,10 @@
 #define MIC_BIT_WIDTH I2S_DATA_BIT_WIDTH_32BIT
 #endif
 
-// Shift applied to each 32-bit I2S slot to produce a 16-bit sample. 16 is
-// right for standard MSB-justified 24-in-32 output (ICS-43434,
-// INMP441-style parts). SPH0645 has a well-known one-bit timing offset in
-// silicon -- if the signal comes through at roughly half (or double) the
-// expected level, try 14 (or 18) instead.
+// Shift applied to each 32-bit I2S slot to produce a 16-bit sample. 14 is
+// right for SPH0645: 18 valid bits left-aligned in 32, with a one-bit
+// timing offset in silicon. If the level looks about half (or double) what
+// you expect, try 13 or 15; other mics (ICS-43434/INMP441) want 16.
 #ifndef MIC_SAMPLE_SHIFT
 #define MIC_SAMPLE_SHIFT 14
 #endif

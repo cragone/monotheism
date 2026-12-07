@@ -81,18 +81,36 @@ testing against the real device:
 ## Hardware: the mic_listener ESP32
 
 Firmware lives at `gear-box/firmware/mic_listener/` — a second, separate
-ESP32-S3 (specifically an ESP32-S3-WROOM-2, octal flash/PSRAM) with an I2S
-MEMS mic, built/flashed the same way as sound_machine:
+ESP32-S3 (an ESP32-S3-N16R8 dev board: 16MB **quad** flash, 8MB **octal**
+PSRAM) with an SPH0645 I2S MEMS mic, built/flashed the same way as
+sound_machine. `sketch.yaml` in that folder sets the board, so from the
+repo root:
 
 ```
-arduino-cli compile --fqbn esp32:esp32:esp32s3:FlashMode=opi,PSRAM=opi,FlashSize=16M gear-box/firmware/mic_listener
-arduino-cli upload  --fqbn esp32:esp32:esp32s3:FlashMode=opi,PSRAM=opi,FlashSize=16M -p <serial-port> gear-box/firmware/mic_listener
+arduino-cli core install esp32:esp32        # once; needs core 3.x (ESP_I2S.h)
+arduino-cli compile gear-box/firmware/mic_listener
+arduino-cli upload -p <serial-port> gear-box/firmware/mic_listener   # e.g. /dev/ttyACM0 or COM5
+arduino-cli monitor -p <serial-port> -c baudrate=115200
 ```
 
-Verify those `FlashMode=opi,PSRAM=opi` option keys against your installed
-core (`arduino-cli board details -b esp32:esp32:esp32s3`) — WROOM-2 is
-always octal flash and needs octal PSRAM selected explicitly; the plain
-ESP32S3 Dev Module board entry's defaults are for quad flash/PSRAM modules.
+(Equivalent explicit FQBN: `esp32:esp32:esp32s3:FlashMode=qio,PSRAM=opi,FlashSize=16M,PartitionScheme=default_16MB,CDCOnBoot=cdc`.
+Use the board's **USB/UART** port if `-p` doesn't see it; `CDCOnBoot=cdc`
+is for the native USB port. Don't pick `FlashMode=opi` — that's for
+WROOM-2-style octal *flash* and the N16R8's quad flash won't boot with it.)
+
+Wiring: mic 3V→3V3, GND→GND, SEL→GND (left), BCLK→GPIO4, DOUT→GPIO5,
+LRCL→GPIO6 (named constants at the top of `mic_config.h`).
+
+**Check the mic first:** with the monitor open at 115200 you should see a
+live `peak=… rms=… |####   |` line every 250ms (`MIC_LEVEL_PRINT_MS`).
+Clap or talk and the numbers/bar should jump; quiet room is typically a
+peak of a few dozen to a few hundred. If it's **all zeros or a constant
+value/noise that doesn't react to sound**, check the wiring in this order:
+BCLK (GPIO4) and LRCL (GPIO6) must both reach the mic — the mic outputs
+nothing without a clock; DOUT (GPIO5) must go to the mic's DOUT pin, not
+swapped with BCLK/LRCL; SEL must be tied to GND (SEL high moves data to the
+right slot, which this firmware doesn't read); 3V pin on 3V3, not 5V; and
+look for cold solder joints or shorts between adjacent pins.
 
 Pin assignments, sample rate, and the mic-capture internals (FreeRTOS task
 + ring buffer, in `mic.c`/`mic.h`) are documented in `mic_config.h`'s

@@ -141,6 +141,34 @@ void loop() {
     sumSquares += (double)buf[i] * (double)buf[i];
   }
   double rms = sqrt(sumSquares / n);
+
+#if MIC_LEVEL_PRINT_MS > 0
+  // Live level meter on Serial (115200). Peak/RMS are over everything read
+  // since the last print, not just this chunk.
+  static int peakSince = 0;
+  static double sumSqSince = 0;
+  static size_t countSince = 0;
+  static unsigned long lastLevelPrint = 0;
+  for (size_t i = 0; i < n; i++) {
+    int a = buf[i] < 0 ? -(int)buf[i] : (int)buf[i];
+    if (a > peakSince) peakSince = a;
+  }
+  sumSqSince += sumSquares;
+  countSince += n;
+  if (millis() - lastLevelPrint >= MIC_LEVEL_PRINT_MS) {
+    lastLevelPrint = millis();
+    int rmsSince = (int)sqrt(sumSqSince / countSince);
+    int bar = peakSince * 40 / 32767;
+    char barStr[42];
+    for (int i = 0; i < 40; i++) barStr[i] = i < bar ? '#' : ' ';
+    barStr[40] = 0;
+    Serial.printf("peak=%5d rms=%5d |%s|\n", peakSince, rmsSince, barStr);
+    peakSince = 0;
+    sumSqSince = 0;
+    countSince = 0;
+  }
+#endif
+
   bool loud = rms > MIC_VAD_RMS_THRESHOLD;
 
   if (loud) {
