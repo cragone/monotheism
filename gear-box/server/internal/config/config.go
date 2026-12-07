@@ -57,7 +57,7 @@ func Load() Config {
 		UrsusAPIToken:    getenv("URSUS_API_TOKEN", ""),
 		UrsusStationName: getenv("URSUS_STATION_NAME", "gear-box-voice"),
 
-		WakeWord: getenv("WAKE_WORD", "big bear"),
+		WakeWord: getenv("WAKE_WORD", "ursus"),
 	}
 }
 

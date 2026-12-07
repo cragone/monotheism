@@ -52,7 +52,7 @@ export default function BigBearChat() {
 
   return (
     <div className="flex flex-col gap-3">
-      <h2 className="text-lg font-semibold">big bear</h2>
+      <h2 className="text-lg font-semibold">ursus</h2>
       <div className="flex flex-col gap-2">
         {turns.map((t, i) => (
           <div key={i} className="flex flex-col gap-1">
