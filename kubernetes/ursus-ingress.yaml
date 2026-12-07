@@ -1,0 +1,37 @@
+# BasicAuth-protected Traefik routes for ursus.charlesragone.com (super-
+# badger's web/mobile client) and ursus-agent-api.charlesragone.com (its
+# API, called cross-origin from the web client -- see URSUS.md and
+# kubernetes/ursus-production.yaml), reached via the same Cloudflare Tunnel
+# on the bw-server host as vecna/gear-box. Deliberately reuses vecna's
+# existing vecna-basic-auth Middleware/Secret by name rather than creating
+# a new one -- one set of credentials unlocks all these home-LAN apps. See
+# kubernetes/vecna-ingress.yaml for how that Secret is created on the host.
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: ursus-web
+  namespace: default
+spec:
+  # "web" (plain HTTP, :80), not "websecure": the Cloudflare Tunnel terminates
+  # TLS at Cloudflare's edge and talks to this node over loopback-only HTTP,
+  # so Traefik needs no cert of its own here -- same as vecna's/gear-box's
+  # routes.
+  entryPoints:
+    - web
+  routes:
+    - match: Host(`ursus.charlesragone.com`)
+      kind: Rule
+      priority: 10
+      middlewares:
+        - name: vecna-basic-auth
+      services:
+        - name: prod-ursus-service
+          port: 8081
+    - match: Host(`ursus-agent-api.charlesragone.com`)
+      kind: Rule
+      priority: 10
+      middlewares:
+        - name: vecna-basic-auth
+      services:
+        - name: prod-ursus-service
+          port: 8082
