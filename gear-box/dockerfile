@@ -90,8 +90,15 @@ ENV PIPER_MODEL_PATH=/models/voice.onnx
 # $ORIGIN RUNPATH, confirmed with `readelf -d`), but unlike Piper's tarball
 # it does NOT bundle libstdc++/libgomp -- confirmed missing via `ldd` against
 # this exact binary. Both must come from the base image explicitly.
+#
+# ca-certificates: debian:bookworm-slim ships with no CA bundle at all (it's
+# trimmed along with --no-install-recommends elsewhere), which Go's own TLS
+# client has no fallback for -- every outbound HTTPS call (internal/ursus's
+# calls to ursus-agent-api.charlesragone.com) failed verification with
+# "x509: certificate signed by unknown authority" in production until this
+# was added, even though the cert itself was fine.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      libstdc++6 libgomp1 && \
+      libstdc++6 libgomp1 ca-certificates && \
     rm -rf /var/lib/apt/lists/*
 
 COPY --from=whisper-fetch /opt/whisper-install /opt/whisper
