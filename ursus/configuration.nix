@@ -443,11 +443,16 @@ EOF
   # nobody has to paste either into Settings by hand on a new device/
   # browser -- settings.ts only ever *reads* localStorage on load
   # ({...DEFAULTS, ...saved}), so this just has to write that same key
-  # before the app's own JS runs, and only if nothing's there yet (so a
-  # visitor who already customized Settings isn't silently overwritten).
-  # The storage key and the plain-localStorage (no prefix) behavior both
-  # come straight from @react-native-async-storage/async-storage's web
-  # fallback, which this app pins at 1.24.0 -- see its AsyncStorage.js.
+  # before the app's own JS runs. Backfills serverUrl/authToken
+  # specifically (preserving everything else already in the object, e.g.
+  # theme) rather than only writing when the key is wholly absent -- a
+  # browser that visited before this existed (or before a `nixos-rebuild
+  # switch` actually applied it) already has the key saved with both
+  # fields at the app's own empty-string default, which an absent-key-only
+  # check would then never backfill. The storage key and the plain-
+  # localStorage (no prefix) behavior both come straight from
+  # @react-native-async-storage/async-storage's web fallback, which this
+  # app pins at 1.24.0 -- see its AsyncStorage.js.
   #
   # The token itself is never written here or anywhere else in this repo:
   # it's read from /etc/ursus-agent/public-web-token at *activation* time,
@@ -476,11 +481,13 @@ EOF
         cat > "$webDir/ursus-agent-defaults.js" <<JS
       (function () {
         try {
-          if (!localStorage.getItem('superbadger.settings.v1')) {
-            localStorage.setItem('superbadger.settings.v1', JSON.stringify({
-              serverUrl: 'https://ursus-agent-api.charlesragone.com',
-              authToken: '$token'
-            }));
+          var key = 'superbadger.settings.v1';
+          var raw = localStorage.getItem(key);
+          var current = raw ? JSON.parse(raw) : {};
+          if (!current.serverUrl || !current.authToken) {
+            current.serverUrl = 'https://ursus-agent-api.charlesragone.com';
+            current.authToken = '$token';
+            localStorage.setItem(key, JSON.stringify(current));
           }
         } catch (e) {}
       })();
