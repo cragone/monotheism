@@ -72,14 +72,30 @@
 // and the utterance ends once RMS has stayed below that for
 // MIC_VAD_SILENCE_MS straight. Tune the threshold against your actual
 // room/mic -- there's no calibration step.
+//
+// 600 (the original value) turned out to be close to this room's actual
+// ambient noise floor -- per the serial level meter's own troubleshooting
+// guidance in GEAR-BOX.md ("quiet room is typically a peak of a few dozen
+// to a few hundred"), 600 left almost no margin, so nearly everything
+// (HVAC, footsteps, background chatter) counted as "speech" and got
+// uploaded, transcribed by whisper.cpp on gear-box, and -- since every
+// transcript is scanned for the wake word -- added real CPU load for
+// clips that were never meant for it. Raised well above that reported
+// range so only a deliberately louder, closer voice triggers it. This is
+// still a guess, not a measurement against this exact mic/room -- if it's
+// now missing real speech or still triggering on noise, watch the serial
+// level meter (MIC_LEVEL_PRINT_MS below) while talking normally and
+// adjust from what it actually reports.
 #ifndef MIC_VAD_RMS_THRESHOLD
-#define MIC_VAD_RMS_THRESHOLD 600
+#define MIC_VAD_RMS_THRESHOLD 2500
 #endif
 #ifndef MIC_VAD_SILENCE_MS
 #define MIC_VAD_SILENCE_MS 800
 #endif
 #ifndef MIC_VAD_MIN_UTTERANCE_MS
-#define MIC_VAD_MIN_UTTERANCE_MS 300 // shorter blips are dropped, not sent
+// Raised from 300: also filters brief non-speech blips (a cough, a door)
+// that happen to cross the RMS threshold momentarily.
+#define MIC_VAD_MIN_UTTERANCE_MS 500
 #endif
 
 // Sanity cap on a single utterance, well under both gear-box's own upload

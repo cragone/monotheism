@@ -274,11 +274,13 @@ this package is explicitly not a revival of the old `internal/history/ring.go`
 removed in a previous commit — don't add a buffer here to make a
 refreshing tab "feel" more complete; that reverses a deliberate choice.
 
-### Chat: the "big bear" wake word -> ursus
+### Chat: the "ursus" wake word
 
 Once an utterance is transcribed (see "Speech-to-text" above), `Hear`
-checks the transcript for a wake phrase (`WAKE_WORD`, default `"big
-bear"`, case-insensitive). If found, everything after the phrase becomes
+checks the transcript for a wake phrase (`WAKE_WORD`, default `"ursus"`,
+case-insensitive — this used to be "big bear", changed since saying
+"ursus" to address ursus is the more natural phrasing). If found,
+everything after the phrase becomes
 a question for [ursus](URSUS.md) — the *only* thing that ever reaches
 sound_machine (see "Wire contract: `POST /hear`" above: there is no raw
 echo, wake word or not):
@@ -344,7 +346,7 @@ home LAN, so there's no reason not to use the direct path.
 URSUS_BASE_URL=http://192.168.1.104:8082   # direct LAN, not the Cloudflare-tunneled public hostname (see above)
 URSUS_API_TOKEN=<bearer token>               # /etc/ursus-agent/public-web-token on the ursus box
 URSUS_STATION_NAME=gear-box-voice             # created on first use if it doesn't exist
-WAKE_WORD="big bear"                           # empty disables the whole loop
+WAKE_WORD="ursus"                              # empty disables the whole loop
 ```
 
 In production, `URSUS_API_TOKEN` is a Kubernetes Secret, same pattern as
@@ -403,7 +405,7 @@ same ports).
 - `gear-box/server/` — Go+Gin backend. No GORM/SQLite/migrations — this is
   the one deliberate scope-cut from vecna's stack, since there's no
   persistent state worth a database here.
-- `gear-box/server/internal/ursus/` — client for the "big bear" wake-word
+- `gear-box/server/internal/ursus/` — client for the "ursus" wake-word
   chat's ursus calls (see "Chat" above). Not opencode's own API, and not
   vendoring any of [URSUS.md](URSUS.md)'s `super-badger` — just an HTTP
   client for its control-plane routes.
