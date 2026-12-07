@@ -11,6 +11,15 @@ import (
 
 const requestTimeout = 5 * time.Second
 
+// Shelly plugs share the 2.4GHz band with other household WiFi traffic
+// (video doorbells, etc.) and can lose a request to a brief contention
+// window; one retry after a short backoff absorbs that without waiting a
+// full extra poll cycle or failing a user's toggle outright.
+const (
+	maxAttempts  = 2
+	retryBackoff = 400 * time.Millisecond
+)
+
 // Client talks to Shelly Gen2+ devices over their local RPC-over-HTTP API —
 // no cloud, no MQTT broker, just the plug on the LAN.
 type Client struct {
@@ -65,6 +74,19 @@ func (c *Client) SetBrightness(_ models.Device, _ int) error {
 }
 
 func (c *Client) getJSON(host, path string, out any) error {
+	var lastErr error
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		if attempt > 1 {
+			time.Sleep(retryBackoff)
+		}
+		if lastErr = c.getJSONOnce(host, path, out); lastErr == nil {
+			return nil
+		}
+	}
+	return lastErr
+}
+
+func (c *Client) getJSONOnce(host, path string, out any) error {
 	url := fmt.Sprintf("http://%s%s", host, path)
 	resp, err := c.httpClient.Get(url)
 	if err != nil {
