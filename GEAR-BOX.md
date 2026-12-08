@@ -249,6 +249,14 @@ build time, invoked per-utterance, no runtime fetch.
   confirmed missing via `ldd` against the real binary — so the
   Dockerfile explicitly `apt-get install`s `libstdc++6 libgomp1` in the
   final stage.
+- **`WHISPER_PROMPT`** is passed through as whisper-cli's own `--prompt`
+  (an "initial prompt" that biases decoding toward the vocabulary it
+  contains). Without it, "ursus" was consistently transcribed as
+  "versus" — the common English word it sounds closest to — which
+  silently broke wake-word matching every time, not just occasionally.
+  Default: `"Ursus is a voice assistant you can talk to."`. This helps but
+  doesn't guarantee a fix on its own, which is why `WAKE_WORD` (see "Chat"
+  below) also accepts "versus" directly as a second layer of defense.
 
 ### Live push: the `/api/hear-events` SSE feed
 
@@ -277,10 +285,14 @@ refreshing tab "feel" more complete; that reverses a deliberate choice.
 ### Chat: the "ursus" wake word
 
 Once an utterance is transcribed (see "Speech-to-text" above), `Hear`
-checks the transcript for a wake phrase (`WAKE_WORD`, default `"ursus"`,
-case-insensitive — this used to be "big bear", changed since saying
-"ursus" to address ursus is the more natural phrasing). If found,
-everything after the phrase becomes
+checks the transcript for a wake phrase (`WAKE_WORD`, `"|"`-separated —
+default `"ursus|versus"`, case-insensitive — this used to be "big bear",
+changed since saying "ursus" to address ursus is the more natural
+phrasing). `"versus"` is accepted alongside `"ursus"` by default because
+whisper.cpp reliably mis-transcribes it that way (see `WHISPER_PROMPT`
+above, which also helps but doesn't fully fix this on its own); whichever
+configured phrase appears first in the transcript wins if more than one
+matches. If found, everything after the phrase becomes
 a question for [ursus](URSUS.md) — the *only* thing that ever reaches
 sound_machine (see "Wire contract: `POST /hear`" above: there is no raw
 echo, wake word or not):
@@ -346,7 +358,7 @@ home LAN, so there's no reason not to use the direct path.
 URSUS_BASE_URL=http://192.168.1.104:8082   # direct LAN, not the Cloudflare-tunneled public hostname (see above)
 URSUS_API_TOKEN=<bearer token>               # /etc/ursus-agent/public-web-token on the ursus box
 URSUS_STATION_NAME=gear-box-voice             # created on first use if it doesn't exist
-WAKE_WORD="ursus"                              # empty disables the whole loop
+WAKE_WORD="ursus|versus"                       # "|"-separated; empty disables the whole loop
 ```
 
 In production, `URSUS_API_TOKEN` is a Kubernetes Secret, same pattern as

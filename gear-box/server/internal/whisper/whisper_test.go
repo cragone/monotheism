@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -83,7 +84,7 @@ func fakeWhisperBinary(t *testing.T, json string) string {
 
 func TestTranscribeJoinsSegments(t *testing.T) {
 	binPath := fakeWhisperBinary(t, `{"transcription":[{"text":" hello "},{"text":" world"}]}`)
-	tr := New(binPath, "unused-model-path")
+	tr := New(binPath, "unused-model-path", "")
 
 	got, err := tr.Transcribe(context.Background(), sineWavePCM(2205, 440, 22050))
 	if err != nil {
@@ -96,7 +97,7 @@ func TestTranscribeJoinsSegments(t *testing.T) {
 
 func TestTranscribeSkipsBlankSegments(t *testing.T) {
 	binPath := fakeWhisperBinary(t, `{"transcription":[{"text":"  "},{"text":"ok"}]}`)
-	tr := New(binPath, "unused-model-path")
+	tr := New(binPath, "unused-model-path", "")
 
 	got, err := tr.Transcribe(context.Background(), sineWavePCM(2205, 440, 22050))
 	if err != nil {
@@ -107,13 +108,55 @@ func TestTranscribeSkipsBlankSegments(t *testing.T) {
 	}
 }
 
+// fakeArgDumpingBinary writes a script that ignores stdin and prints its
+// own argv (one per line) as whisper-cli-shaped JSON text, so a test can
+// assert on exactly what Transcribe invoked the binary with.
+func fakeArgDumpingBinary(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "fake-whisper-cli")
+	script := `#!/bin/sh
+echo '{"transcription":[{"text":"'"$*"'"}]}'
+`
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake binary: %v", err)
+	}
+	return path
+}
+
+func TestTranscribePassesPromptFlagWhenSet(t *testing.T) {
+	binPath := fakeArgDumpingBinary(t)
+	tr := New(binPath, "unused-model-path", "Ursus is a voice assistant.")
+
+	got, err := tr.Transcribe(context.Background(), sineWavePCM(2205, 440, 22050))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !strings.Contains(got, "--prompt Ursus is a voice assistant.") {
+		t.Fatalf("expected --prompt to be passed through to whisper-cli, got args: %q", got)
+	}
+}
+
+func TestTranscribeOmitsPromptFlagWhenUnset(t *testing.T) {
+	binPath := fakeArgDumpingBinary(t)
+	tr := New(binPath, "unused-model-path", "")
+
+	got, err := tr.Transcribe(context.Background(), sineWavePCM(2205, 440, 22050))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if strings.Contains(got, "--prompt") {
+		t.Fatalf("expected no --prompt flag when Prompt is empty, got args: %q", got)
+	}
+}
+
 func TestTranscribeErrorsOnBinaryFailure(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "failing-whisper-cli")
 	if err := os.WriteFile(path, []byte("#!/bin/sh\necho boom >&2\nexit 1\n"), 0o755); err != nil {
 		t.Fatalf("write fake binary: %v", err)
 	}
-	tr := New(path, "unused-model-path")
+	tr := New(path, "unused-model-path", "")
 
 	_, err := tr.Transcribe(context.Background(), sineWavePCM(2205, 440, 22050))
 	if err == nil {

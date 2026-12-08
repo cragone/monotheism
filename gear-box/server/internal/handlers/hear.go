@@ -73,15 +73,24 @@ type HearHandlers struct {
 	broadcaster Broadcaster
 	asker       Asker
 	token       string
-	wakeWord    string
+	wakeWords   []string
 
 	lastBigBear lastBigBearStore
 }
 
+// NewHearHandlers splits wakeWord on "|" into one or more accepted wake
+// phrases (see config.Config.WakeWord's doc) -- any of them found in a
+// transcript triggers the ursus round trip.
 func NewHearHandlers(pusher Pusher, synth Synthesizer, transcriber Transcriber, broadcaster Broadcaster, asker Asker, token, wakeWord string) *HearHandlers {
+	var words []string
+	for w := range strings.SplitSeq(wakeWord, "|") {
+		if w = strings.TrimSpace(w); w != "" {
+			words = append(words, w)
+		}
+	}
 	return &HearHandlers{
 		esp32: pusher, synth: synth, transcriber: transcriber,
-		broadcaster: broadcaster, asker: asker, token: token, wakeWord: wakeWord,
+		broadcaster: broadcaster, asker: asker, token: token, wakeWords: words,
 	}
 }
 
@@ -173,27 +182,33 @@ func (h *HearHandlers) transcribeAndBroadcast(pcm []byte) {
 	// Everything else an utterance without the wake word in it does is
 	// already done above (transcribed, shown in the UI) -- it's never
 	// spoken back. Only a wake-word question ever reaches sound_machine.
-	if question, ok := extractWakeWordQuestion(text, h.wakeWord); ok {
+	if question, ok := extractWakeWordQuestion(text, h.wakeWords); ok {
 		h.askAndSpeak(question)
 	}
 }
 
-// extractWakeWordQuestion reports whether transcript contains wakeWord
-// (case-insensitive), and if so, the non-empty text after it -- trimmed,
-// with the leading punctuation people naturally address it with ("big
-// bear, what time is it") stripped so it doesn't start the question sent
-// to ursus. ok is false (not just question == "") for an empty wakeWord,
-// no match, or a match with nothing meaningful after it (just the wake
-// phrase alone, or trailing punctuation).
-func extractWakeWordQuestion(transcript, wakeWord string) (question string, ok bool) {
-	if wakeWord == "" {
+// extractWakeWordQuestion reports whether transcript contains any of
+// wakeWords (case-insensitive -- whichever comes first in the transcript
+// wins if more than one matches), and if so, the non-empty text after it
+// -- trimmed, with the leading punctuation people naturally address it
+// with ("ursus, what time is it") stripped so it doesn't start the
+// question sent to ursus. ok is false (not just question == "") for no
+// wake words configured, no match, or a match with nothing meaningful
+// after it (just the wake phrase alone, or trailing punctuation).
+func extractWakeWordQuestion(transcript string, wakeWords []string) (question string, ok bool) {
+	lower := strings.ToLower(transcript)
+	bestIdx := -1
+	bestLen := 0
+	for _, w := range wakeWords {
+		idx := strings.Index(lower, strings.ToLower(w))
+		if idx != -1 && (bestIdx == -1 || idx < bestIdx) {
+			bestIdx, bestLen = idx, len(w)
+		}
+	}
+	if bestIdx == -1 {
 		return "", false
 	}
-	idx := strings.Index(strings.ToLower(transcript), strings.ToLower(wakeWord))
-	if idx == -1 {
-		return "", false
-	}
-	rest := strings.TrimSpace(strings.TrimLeft(transcript[idx+len(wakeWord):], " ,:.-"))
+	rest := strings.TrimSpace(strings.TrimLeft(transcript[bestIdx+bestLen:], " ,:.-"))
 	return rest, rest != ""
 }
 

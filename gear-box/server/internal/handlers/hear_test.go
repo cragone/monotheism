@@ -77,7 +77,7 @@ func setupHear(t *testing.T, token string) hearFixture {
 	transcriber := &mockTranscriber{text: "hello"}
 	broadcaster := &mockBroadcaster{}
 	asker := &mockAsker{answer: "four"}
-	h := NewHearHandlers(pusher, synth, transcriber, broadcaster, asker, token, "big bear")
+	h := NewHearHandlers(pusher, synth, transcriber, broadcaster, asker, token, "ursus")
 
 	engine := gin.New()
 	engine.POST("/hear", h.Hear)
@@ -225,22 +225,29 @@ func TestTranscribeAndBroadcastSkipsBroadcastOnFailure(t *testing.T) {
 
 func TestExtractWakeWordQuestion(t *testing.T) {
 	cases := []struct {
-		transcript, wakeWord, want string
-		ok                         bool
+		transcript string
+		wakeWords  []string
+		want       string
+		ok         bool
 	}{
-		{"big bear what time is it", "big bear", "what time is it", true},
-		{"Big Bear, what time is it?", "big bear", "what time is it?", true},
-		{"hey BIG BEAR: turn off the lights", "big bear", "turn off the lights", true},
-		{"turn on the lights", "big bear", "", false},
-		{"big bear", "big bear", "", false},
-		{"big bear   ", "big bear", "", false},
-		{"big bear tell me a joke", "", "", false},
+		{"ursus what time is it", []string{"ursus"}, "what time is it", true},
+		{"Ursus, what time is it?", []string{"ursus"}, "what time is it?", true},
+		{"hey URSUS: turn off the lights", []string{"ursus"}, "turn off the lights", true},
+		{"turn on the lights", []string{"ursus"}, "", false},
+		{"ursus", []string{"ursus"}, "", false},
+		{"ursus   ", []string{"ursus"}, "", false},
+		{"ursus tell me a joke", nil, "", false},
+		// whisper.cpp reliably mis-transcribes "ursus" as "versus" -- both
+		// are accepted (see config.Config.WakeWord's doc).
+		{"versus what time is it", []string{"ursus", "versus"}, "what time is it", true},
+		// Whichever configured phrase appears first in the transcript wins.
+		{"ursus versus what time is it", []string{"versus", "ursus"}, "versus what time is it", true},
 	}
 	for _, c := range cases {
-		got, ok := extractWakeWordQuestion(c.transcript, c.wakeWord)
+		got, ok := extractWakeWordQuestion(c.transcript, c.wakeWords)
 		if ok != c.ok || got != c.want {
 			t.Errorf("extractWakeWordQuestion(%q, %q) = %q, %v; want %q, %v",
-				c.transcript, c.wakeWord, got, ok, c.want, c.ok)
+				c.transcript, c.wakeWords, got, ok, c.want, c.ok)
 		}
 	}
 }
@@ -252,7 +259,7 @@ func TestExtractWakeWordQuestion(t *testing.T) {
 // triggers a Speak call.
 func TestTranscribeAndBroadcastAsksUrsusOnWakeWord(t *testing.T) {
 	fx := setupHear(t, "")
-	fx.transcriber.text = "big bear what is two plus two"
+	fx.transcriber.text = "ursus what is two plus two"
 	fx.asker.answer = "four"
 
 	fx.h.transcribeAndBroadcast(make([]byte, 100))
@@ -294,7 +301,7 @@ func TestTranscribeAndBroadcastAsksUrsusOnWakeWord(t *testing.T) {
 
 func TestTranscribeAndBroadcastSpeaksFallbackWhenUrsusFails(t *testing.T) {
 	fx := setupHear(t, "")
-	fx.transcriber.text = "big bear are you there"
+	fx.transcriber.text = "ursus are you there"
 	fx.asker.err = context.DeadlineExceeded
 
 	fx.h.transcribeAndBroadcast(make([]byte, 100))
@@ -328,7 +335,7 @@ func TestLastBigBearNoContentBeforeAnyWakeWord(t *testing.T) {
 // the thing not working, still sees the exchange.
 func TestLastBigBearReflectsMostRecentTurn(t *testing.T) {
 	fx := setupHear(t, "")
-	fx.transcriber.text = "big bear what is two plus two"
+	fx.transcriber.text = "ursus what is two plus two"
 	fx.asker.answer = "four"
 
 	fx.h.transcribeAndBroadcast(make([]byte, 100))
