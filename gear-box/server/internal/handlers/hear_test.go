@@ -13,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/cragone/lorena-teaches-brazilian/gear-box/server/internal/sse"
+	"github.com/cragone/lorena-teaches-brazilian/gear-box/server/internal/vecna"
 )
 
 type mockTranscriber struct {
@@ -58,6 +59,41 @@ func (m *mockAsker) Ask(_ context.Context, question string) (string, error) {
 	return m.answer, m.err
 }
 
+type mockDeviceController struct {
+	devices  []vecna.Device
+	listErr  error
+	powerErr error
+	powered  []struct {
+		id uint
+		on bool
+	}
+}
+
+func (m *mockDeviceController) ListDevices(_ context.Context) ([]vecna.Device, error) {
+	return m.devices, m.listErr
+}
+
+func (m *mockDeviceController) SetPower(_ context.Context, id uint, on bool) (vecna.Device, error) {
+	m.powered = append(m.powered, struct {
+		id uint
+		on bool
+	}{id, on})
+	if m.powerErr != nil {
+		return vecna.Device{}, m.powerErr
+	}
+	for _, d := range m.devices {
+		if d.ID == id {
+			if on {
+				d.LastPowerState = "ON"
+			} else {
+				d.LastPowerState = "OFF"
+			}
+			return d, nil
+		}
+	}
+	return vecna.Device{}, nil
+}
+
 type hearFixture struct {
 	engine      *gin.Engine
 	pusher      *mockPusher
@@ -65,10 +101,20 @@ type hearFixture struct {
 	transcriber *mockTranscriber
 	broadcaster *mockBroadcaster
 	asker       *mockAsker
+	devices     *mockDeviceController
 	h           *HearHandlers
 }
 
+// setupHear's devices is nil by default (a literal untyped nil, so
+// HearHandlers.devices == nil holds -- see tryDeviceCommand's early-out):
+// most tests have nothing to do with vecna. Tests that do call
+// setupHearWithDevices instead.
 func setupHear(t *testing.T, token string) hearFixture {
+	t.Helper()
+	return setupHearWithDevices(t, token, nil)
+}
+
+func setupHearWithDevices(t *testing.T, token string, devices *mockDeviceController) hearFixture {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 
@@ -77,13 +123,17 @@ func setupHear(t *testing.T, token string) hearFixture {
 	transcriber := &mockTranscriber{text: "hello"}
 	broadcaster := &mockBroadcaster{}
 	asker := &mockAsker{answer: "four"}
-	h := NewHearHandlers(pusher, synth, transcriber, broadcaster, asker, token, "ursus")
+	var dc DeviceController
+	if devices != nil {
+		dc = devices
+	}
+	h := NewHearHandlers(pusher, synth, transcriber, broadcaster, asker, dc, token, "ursus")
 
 	engine := gin.New()
 	engine.POST("/hear", h.Hear)
 	engine.GET("/api/big-bear/last", h.LastBigBear)
 
-	return hearFixture{engine: engine, pusher: pusher, synth: synth, transcriber: transcriber, broadcaster: broadcaster, asker: asker, h: h}
+	return hearFixture{engine: engine, pusher: pusher, synth: synth, transcriber: transcriber, broadcaster: broadcaster, asker: asker, devices: devices, h: h}
 }
 
 func doRawRequest(engine *gin.Engine, body []byte, token string) *httptest.ResponseRecorder {
@@ -362,4 +412,96 @@ func doGetRequest(engine *gin.Engine, path string) *httptest.ResponseRecorder {
 	rec := httptest.NewRecorder()
 	engine.ServeHTTP(rec, req)
 	return rec
+}
+
+func TestParseOnOff(t *testing.T) {
+	cases := []struct {
+		question string
+		wantOn   bool
+		wantOk   bool
+	}{
+		{"turn on the living room window light", true, true},
+		{"switch on the lamp", true, true},
+		{"power on the fan", true, true},
+		{"turn off the lamp", false, true},
+		{"switch off the fan", false, true},
+		{"is the light on right now", false, false}, // bare "on", no verb phrase
+		{"what time is it", false, false},
+	}
+	for _, c := range cases {
+		on, ok := parseOnOff(c.question)
+		if on != c.wantOn || ok != c.wantOk {
+			t.Errorf("parseOnOff(%q) = %v, %v; want %v, %v", c.question, on, ok, c.wantOn, c.wantOk)
+		}
+	}
+}
+
+func TestMatchDevicePrefersLongestName(t *testing.T) {
+	devices := []vecna.Device{
+		{ID: 1, Name: "Light"},
+		{ID: 2, Name: "Living Room Window Light"},
+	}
+	got := matchDevice("turn on the living room window light", devices)
+	if got == nil || got.ID != 2 {
+		t.Fatalf("expected the more specific device (id 2), got %+v", got)
+	}
+}
+
+func TestMatchDeviceReturnsNilWhenNoneMatch(t *testing.T) {
+	devices := []vecna.Device{{ID: 1, Name: "Living Room Window Light"}}
+	if got := matchDevice("turn on the fan", devices); got != nil {
+		t.Fatalf("expected no match, got %+v", got)
+	}
+}
+
+func TestDeviceCommandTurnsDeviceOnAndSpeaksConfirmation(t *testing.T) {
+	devices := &mockDeviceController{devices: []vecna.Device{{ID: 2, Name: "Living Room Window Light"}}}
+	fx := setupHearWithDevices(t, "", devices)
+	fx.transcriber.text = "ursus turn on the living room window light"
+
+	fx.h.transcribeAndBroadcast(make([]byte, 100))
+
+	if !waitFor(func() bool { return len(devices.powered) == 1 }) {
+		t.Fatal("expected SetPower to be called")
+	}
+	if devices.powered[0].id != 2 || !devices.powered[0].on {
+		t.Fatalf("expected device 2 powered on, got %+v", devices.powered[0])
+	}
+	if !waitFor(func() bool { return len(fx.synth.got) == 1 }) {
+		t.Fatal("expected a spoken confirmation")
+	}
+	if fx.synth.got[0] != "Turned on the Living Room Window Light." {
+		t.Fatalf("expected a confirmation naming the device, got %q", fx.synth.got[0])
+	}
+	// ursus must never be asked -- this was handled entirely by vecna.
+	if len(fx.asker.got) != 0 {
+		t.Fatalf("expected ursus not to be asked, got %+v", fx.asker.got)
+	}
+}
+
+func TestDeviceCommandFallsThroughToUrsusWhenNoDeviceMatches(t *testing.T) {
+	devices := &mockDeviceController{devices: []vecna.Device{{ID: 2, Name: "Living Room Window Light"}}}
+	fx := setupHearWithDevices(t, "", devices)
+	fx.transcriber.text = "ursus turn on the disco ball"
+
+	fx.h.transcribeAndBroadcast(make([]byte, 100))
+
+	if !waitFor(func() bool { return len(fx.asker.got) == 1 }) {
+		t.Fatal("expected the question to fall through to ursus when no device matched")
+	}
+	if len(devices.powered) != 0 {
+		t.Fatalf("expected no device to be powered, got %+v", devices.powered)
+	}
+}
+
+func TestDeviceCommandFallsThroughToUrsusWhenVecnaUnreachable(t *testing.T) {
+	devices := &mockDeviceController{listErr: context.DeadlineExceeded}
+	fx := setupHearWithDevices(t, "", devices)
+	fx.transcriber.text = "ursus turn on the living room window light"
+
+	fx.h.transcribeAndBroadcast(make([]byte, 100))
+
+	if !waitFor(func() bool { return len(fx.asker.got) == 1 }) {
+		t.Fatal("expected the question to fall through to ursus when vecna is unreachable")
+	}
 }
