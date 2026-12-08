@@ -21,6 +21,12 @@ type Config struct {
 	UrsusAPIToken    string
 	UrsusStationName string
 
+	// VecnaBaseURL is vecna's device-control API (see VECNA.md) -- a
+	// separate app from ursus, reachable in-cluster (same k3s cluster as
+	// gear-box itself, unlike ursus which runs on a separate home-LAN
+	// host) with no auth at all, so there's no companion token setting.
+	VecnaBaseURL string
+
 	// WakeWord gates the mic -> ursus -> speaker loop: a heard utterance's
 	// transcript must contain one of these phrases before anything after
 	// it is treated as a question and sent to ursus. "|"-separated so more
@@ -69,6 +75,12 @@ func Load() Config {
 		UrsusBaseURL:     getenv("URSUS_BASE_URL", "https://ursus-agent-api.charlesragone.com"),
 		UrsusAPIToken:    getenv("URSUS_API_TOKEN", ""),
 		UrsusStationName: getenv("URSUS_STATION_NAME", "gear-box-voice"),
+
+		// In-cluster Kubernetes DNS -- gear-box and vecna share a
+		// namespace (default) in the bw-server's own k3s cluster, so this
+		// resolves and reaches vecna directly with no further setup,
+		// unlike ESP32_HOST/URSUS_BASE_URL which need a real LAN address.
+		VecnaBaseURL: getenv("VECNA_BASE_URL", "http://prod-vecna-service.default.svc.cluster.local"),
 
 		WakeWord: getenv("WAKE_WORD", "ursus|versus"),
 	}

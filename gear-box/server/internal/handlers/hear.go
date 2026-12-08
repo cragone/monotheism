@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"encoding/binary"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/cragone/lorena-teaches-brazilian/gear-box/server/internal/piper"
 	"github.com/cragone/lorena-teaches-brazilian/gear-box/server/internal/sse"
+	"github.com/cragone/lorena-teaches-brazilian/gear-box/server/internal/vecna"
 )
 
 // MaxHearBytes mirrors piper.MaxOutputBytes -- the same 20s-of-audio
@@ -32,6 +34,11 @@ const transcribeTimeout = 20 * time.Second
 // for a tool. Independent of transcribeTimeout -- this only starts once a
 // wake word is actually found in that utterance's transcript.
 const askTimeout = 100 * time.Second
+
+// deviceCommandTimeout bounds a vecna device-control round trip: an
+// in-cluster call (see vecna.Client's doc), nowhere near as slow as a
+// local-model ursus turn, but still bounded in case vecna itself hangs.
+const deviceCommandTimeout = 15 * time.Second
 
 // waveformPoints is the fixed size of the downsampled amplitude envelope
 // sent to the frontend for visualization -- small enough to keep the SSE
@@ -58,6 +65,14 @@ type Asker interface {
 	Ask(ctx context.Context, question string) (string, error)
 }
 
+// DeviceController is the subset of vecna.Client the handlers need,
+// defined here so tests can supply a mock instead of reaching the real
+// vecna API.
+type DeviceController interface {
+	ListDevices(ctx context.Context) ([]vecna.Device, error)
+	SetPower(ctx context.Context, id uint, on bool) (vecna.Device, error)
+}
+
 // HearHandlers receives raw PCM audio pushed by the mic_listener ESP32,
 // transcribes it in the background, and broadcasts the result to any
 // browser tabs listening on /api/hear-events. Nothing is echoed back to
@@ -72,6 +87,7 @@ type HearHandlers struct {
 	transcriber Transcriber
 	broadcaster Broadcaster
 	asker       Asker
+	devices     DeviceController
 	token       string
 	wakeWords   []string
 
@@ -81,7 +97,7 @@ type HearHandlers struct {
 // NewHearHandlers splits wakeWord on "|" into one or more accepted wake
 // phrases (see config.Config.WakeWord's doc) -- any of them found in a
 // transcript triggers the ursus round trip.
-func NewHearHandlers(pusher Pusher, synth Synthesizer, transcriber Transcriber, broadcaster Broadcaster, asker Asker, token, wakeWord string) *HearHandlers {
+func NewHearHandlers(pusher Pusher, synth Synthesizer, transcriber Transcriber, broadcaster Broadcaster, asker Asker, devices DeviceController, token, wakeWord string) *HearHandlers {
 	var words []string
 	for w := range strings.SplitSeq(wakeWord, "|") {
 		if w = strings.TrimSpace(w); w != "" {
@@ -90,7 +106,8 @@ func NewHearHandlers(pusher Pusher, synth Synthesizer, transcriber Transcriber, 
 	}
 	return &HearHandlers{
 		esp32: pusher, synth: synth, transcriber: transcriber,
-		broadcaster: broadcaster, asker: asker, token: token, wakeWords: words,
+		broadcaster: broadcaster, asker: asker, devices: devices,
+		token: token, wakeWords: words,
 	}
 }
 
@@ -183,8 +200,99 @@ func (h *HearHandlers) transcribeAndBroadcast(pcm []byte) {
 	// already done above (transcribed, shown in the UI) -- it's never
 	// spoken back. Only a wake-word question ever reaches sound_machine.
 	if question, ok := extractWakeWordQuestion(text, h.wakeWords); ok {
-		h.askAndSpeak(question)
+		if !h.tryDeviceCommand(question) {
+			h.askAndSpeak(question)
+		}
 	}
+}
+
+// tryDeviceCommand handles a wake-word question directly against vecna
+// (turning a Shelly plug on/off) instead of sending it to ursus, when it
+// looks like a device command and names a device vecna actually knows
+// about. Reports whether it handled the question at all -- false (not
+// just "on/off not found") on any uncertainty (vecna unreachable, no
+// device name recognized) so the question falls through to ursus instead
+// of silently failing or guessing at hardware control.
+//
+// vecna runs in the same k3s cluster as gear-box, reachable in-cluster
+// with no auth and no Cloudflare hop (see vecna.Client's doc) -- unlike
+// ursus, which runs on a separate home-LAN host outside this cluster and
+// so can't reach vecna's in-cluster address at all. That's why this is
+// handled directly here instead of teaching ursus's own agent to do it.
+func (h *HearHandlers) tryDeviceCommand(question string) bool {
+	if h.devices == nil {
+		return false
+	}
+	on, ok := parseOnOff(question)
+	if !ok {
+		return false
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), deviceCommandTimeout)
+	defer cancel()
+
+	devices, err := h.devices.ListDevices(ctx)
+	if err != nil {
+		log.Printf("warn: vecna list devices failed: %v", err)
+		return false
+	}
+	device := matchDevice(question, devices)
+	if device == nil {
+		return false
+	}
+
+	verb := "off"
+	if on {
+		verb = "on"
+	}
+	h.broadcast(sse.HeardEvent{Kind: "asked", Transcript: question, Timestamp: time.Now()})
+
+	updated, err := h.devices.SetPower(ctx, device.ID, on)
+	if err != nil {
+		log.Printf("warn: vecna set power failed: %v", err)
+		h.broadcast(sse.HeardEvent{Kind: "answer_failed", Transcript: question, Timestamp: time.Now()})
+		h.speak(ctx, fmt.Sprintf("Sorry, I couldn't turn %s the %s.", verb, device.Name))
+		return true
+	}
+
+	answer := fmt.Sprintf("Turned %s the %s.", verb, updated.Name)
+	h.broadcast(sse.HeardEvent{Kind: "answered", Transcript: question, Answer: answer, Timestamp: time.Now()})
+	h.speak(ctx, answer)
+	return true
+}
+
+// parseOnOff reports whether question contains a clear on/off verb
+// phrase, and which. Deliberately narrow (full phrases, not a bare "on"
+// or "off") so an ordinary question that happens to contain either word
+// ("is the light on right now") doesn't get misread as a command.
+func parseOnOff(question string) (on bool, ok bool) {
+	lower := strings.ToLower(question)
+	switch {
+	case strings.Contains(lower, "turn on"), strings.Contains(lower, "switch on"), strings.Contains(lower, "power on"):
+		return true, true
+	case strings.Contains(lower, "turn off"), strings.Contains(lower, "switch off"), strings.Contains(lower, "power off"):
+		return false, true
+	}
+	return false, false
+}
+
+// matchDevice finds the device whose name appears, case-insensitively, as
+// a substring of question, preferring the longest (most specific) match
+// if more than one does. Returns nil if none do -- there's no fuzzy
+// matching here, so speech that doesn't land close to a device's actual
+// registered name (see vecna's own /settings) won't be recognized.
+func matchDevice(question string, devices []vecna.Device) *vecna.Device {
+	lower := strings.ToLower(question)
+	var best *vecna.Device
+	bestLen := 0
+	for i := range devices {
+		name := strings.ToLower(devices[i].Name)
+		if name != "" && strings.Contains(lower, name) && len(name) > bestLen {
+			best = &devices[i]
+			bestLen = len(name)
+		}
+	}
+	return best
 }
 
 // extractWakeWordQuestion reports whether transcript contains any of

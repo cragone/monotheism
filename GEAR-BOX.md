@@ -292,10 +292,12 @@ phrasing). `"versus"` is accepted alongside `"ursus"` by default because
 whisper.cpp reliably mis-transcribes it that way (see `WHISPER_PROMPT`
 above, which also helps but doesn't fully fix this on its own); whichever
 configured phrase appears first in the transcript wins if more than one
-matches. If found, everything after the phrase becomes
-a question for [ursus](URSUS.md) — the *only* thing that ever reaches
-sound_machine (see "Wire contract: `POST /hear`" above: there is no raw
-echo, wake word or not):
+matches. If found, everything after the phrase is checked against
+`internal/vecna` first (below) for a device on/off command; only if
+that doesn't match does it become a question for [ursus](URSUS.md) —
+either way, that's the *only* thing that ever reaches sound_machine (see
+"Wire contract: `POST /hear`" above: there is no raw echo, wake word or
+not):
 
 1. `internal/ursus.Client` sends the question (with a short steering
    preamble asking for a terse, markdown-free, spoken-style reply — the
@@ -326,6 +328,44 @@ so the exchange is still readable from a tab opened after the fact, or
 when checking it *because* sound_machine itself might be the thing not
 working. `BigBearChat.tsx` fetches this once on load, then switches to the
 live SSE feed for anything after that.
+
+### Device control: "ursus, turn on/off ___" -> vecna
+
+Handled by gear-box directly, **not** by routing through ursus's own
+agent — deliberately. [vecna](VECNA.md) controls the house's Shelly
+plugs/switches and runs in the **same k3s cluster** as gear-box itself
+(unlike ursus, which runs on a separate home-LAN host entirely outside
+this cluster and so has no way to reach vecna's in-cluster address at
+all). gear-box reaching vecna directly is also just simpler: vecna's API
+has **no auth at all** at the app level (only its public-facing
+`vecna.charlesragone.com` IngressRoute is BasicAuth-gated, irrelevant to
+an in-cluster call — see VECNA.md), so there's no token to manage, unlike
+`URSUS_API_TOKEN`/`MIC_API_TOKEN`.
+
+Before asking ursus anything, `tryDeviceCommand` checks the question for
+a clear on/off verb phrase ("turn on", "switch off", "power on", etc. —
+deliberately not a bare "on"/"off", so an ordinary question like "is the
+light on right now" isn't misread as a command) and, if found, fetches
+vecna's device list (`GET /api/devices`) and looks for one whose
+registered name appears in the question (case-insensitive substring,
+longest match wins if more than one device's name would match). A match
+calls `POST /api/devices/:id/power` and speaks a short confirmation
+("Turned on the Living Room Window Light."); on any uncertainty at all
+-- vecna unreachable, no on/off phrase, no device name recognized -- the
+question falls through to ursus instead of guessing at real hardware
+control, exactly the same `asked`/`answered`/`answer_failed` events and
+`BigBearChat.tsx` display as an ursus turn use either way.
+
+**This only works for a device whose name you actually say.** There's no
+fuzzy matching beyond substring containment — "turn off the light" won't
+match a device named "Living Room Window Light" unless that's really
+what's registered and you say enough of it to be an unambiguous
+substring. Rename devices (vecna's own `/settings`) to short, sayable
+names if this misses things.
+
+```
+VECNA_BASE_URL=http://prod-vecna-service.default.svc.cluster.local   # in-cluster k8s DNS, no setup needed in production
+```
 
 **Requires the local model server actually running on ursus** —
 `nixllm status`/`nixllm start` on the ursus box (see URSUS.md); a station
@@ -421,6 +461,9 @@ same ports).
   chat's ursus calls (see "Chat" above). Not opencode's own API, and not
   vendoring any of [URSUS.md](URSUS.md)'s `super-badger` — just an HTTP
   client for its control-plane routes.
+- `gear-box/server/internal/vecna/` — client for "ursus, turn on/off
+  ___" device commands (see "Device control" above) — a separate app
+  from ursus, reached directly rather than through it.
 - `gear-box/firmware/sound_machine/` — the speaker's ESP32-S3 Arduino sketch.
 - `gear-box/firmware/mic_listener/` — the mic's ESP32-S3 Arduino sketch.
 - `docker-compose.yml` service: `gear-box` — reads `ESP32_HOST` from the

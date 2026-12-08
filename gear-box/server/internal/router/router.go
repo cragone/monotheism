@@ -9,13 +9,13 @@ import (
 	"github.com/cragone/lorena-teaches-brazilian/gear-box/server/internal/httpx"
 )
 
-func New(distFS fs.FS, synth handlers.Synthesizer, pusher handlers.Pusher, volumeCtl handlers.VolumeController, transcriber handlers.Transcriber, hub handlers.Hub, asker handlers.Asker, micAPIToken, wakeWord string) *gin.Engine {
+func New(distFS fs.FS, synth handlers.Synthesizer, pusher handlers.Pusher, volumeCtl handlers.VolumeController, transcriber handlers.Transcriber, hub handlers.Hub, asker handlers.Asker, devices handlers.DeviceController, micAPIToken, wakeWord string) *gin.Engine {
 	engine := gin.New()
 	engine.Use(gin.Recovery(), httpx.SecurityHeaders())
 
 	speakHandlers := handlers.NewSpeakHandlers(synth, pusher)
 	volumeHandlers := handlers.NewVolumeHandlers(volumeCtl)
-	hearHandlers := handlers.NewHearHandlers(pusher, synth, transcriber, hub, asker, micAPIToken, wakeWord)
+	hearHandlers := handlers.NewHearHandlers(pusher, synth, transcriber, hub, asker, devices, micAPIToken, wakeWord)
 	eventsHandlers := handlers.NewEventsHandlers(hub)
 
 	api := engine.Group("/api")
