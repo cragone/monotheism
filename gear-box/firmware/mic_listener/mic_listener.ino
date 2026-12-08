@@ -8,21 +8,32 @@
 
 // Captures an utterance (RMS-threshold VAD, see mic_config.h) and POSTs it
 // to gear-box's /hear endpoint as raw PCM -- mono, 16-bit signed
-// little-endian, MIC_SAMPLE_RATE Hz. gear-box currently just echoes that
-// straight back out through sound_machine's speaker, unchanged: this is
-// step one (mic -> gear-box -> speaker) ahead of gear-box running an LLM
-// over what it heard instead of just replaying it.
+// little-endian, MIC_SAMPLE_RATE Hz, where it's transcribed and (if it
+// contains the wake word) turned into a question for ursus.
 //
-// The utterance buffer is allocated once from PSRAM at startup and reused
-// for every utterance -- same reasoning as speakRing/micRing elsewhere in
-// this codebase: a buffer this size (MIC_VAD_MAX_SECONDS worth of audio)
-// shouldn't come from a repeated malloc/free cycle, and it's too big for
-// this chip's internal SRAM to hold as a plain static array.
-static uint8_t *utteranceBuf = nullptr;
+// Two utterance buffers, not one: sendUtterance's HTTP POST runs on its
+// own task (uploadTask below), not inline in loop(), specifically so
+// capturing the *next* utterance never has to wait on the *previous*
+// one's upload. That used to run inline here, which meant loop() stopped
+// calling micRead() for the whole HTTP round trip (up to ~90s worst case,
+// one retry at a 45s timeout each) -- during which mic.cpp's ring buffer
+// fills and starts silently dropping incoming audio, i.e. the mic goes
+// deaf exactly while gear-box is busiest. Both buffers are allocated once
+// from PSRAM at startup and reused forever -- same anti-fragmentation
+// reasoning as speakRing/micRing elsewhere in this codebase.
+static uint8_t *utteranceBuf[2] = {nullptr, nullptr};
+static volatile bool bufferBusy[2] = {false, false};
+static int activeBuf = 0; // index loop() is currently filling
 static size_t utteranceLen = 0;
 static bool speaking = false;
 static unsigned long speechStartedAt = 0;
 static unsigned long lastLoudAt = 0;
+
+struct UploadJob {
+  int bufIndex;
+  size_t len;
+};
+static QueueHandle_t uploadQueue = nullptr;
 
 static void connectWiFi() {
   WiFi.mode(WIFI_STA);
@@ -75,7 +86,15 @@ static int sendUtteranceOnce(const uint8_t *pcm, size_t len) {
   HTTPClient http;
   String url = String("https://") + GEARBOX_HOST + "/hear";
   http.begin(client, url);
-  http.setTimeout(15000);
+  // 15s (the old LAN-only value) wasn't enough once this goes out over the
+  // internet and back through Cloudflare instead of one LAN hop -- a real
+  // utterance upload got HTTPC_ERROR_READ_TIMEOUT (-11) at 15s despite the
+  // TCP/TLS connect and the upload itself succeeding. gear-box's own
+  // response can also be delayed by its push to sound_machine internally
+  // (esp32.Client.Speak retries once with up to a 30s timeout per attempt
+  // before Hear replies), so this needs real margin on top of normal
+  // network overhead, not just enough for a fast LAN round trip.
+  http.setTimeout(45000);
   http.addHeader("Content-Type", "application/octet-stream");
   if (strlen(GEARBOX_API_TOKEN) > 0) {
     http.addHeader("X-Token", GEARBOX_API_TOKEN);
@@ -97,15 +116,39 @@ static void sendUtterance(const uint8_t *pcm, size_t len) {
   Serial.printf("sent %u bytes to gear-box, status=%d\n", (unsigned)len, status);
 }
 
+// uploadTask runs sendUtterance off the main loop (see the doc above
+// utteranceBuf) so capturing the next utterance is never blocked on the
+// previous one's HTTP round trip. Clears bufferBusy only after the upload
+// actually finishes -- that's what tells loop() a buffer is safe to reuse.
+static void uploadTask(void *param) {
+  (void)param;
+  UploadJob job;
+  for (;;) {
+    if (xQueueReceive(uploadQueue, &job, portMAX_DELAY) == pdTRUE) {
+      sendUtterance(utteranceBuf[job.bufIndex], job.len);
+      bufferBusy[job.bufIndex] = false;
+    }
+  }
+}
+
 void setup() {
   Serial.begin(115200);
   delay(200);
 
-  utteranceBuf = (uint8_t *)heap_caps_malloc(MIC_VAD_MAX_BYTES, MALLOC_CAP_SPIRAM);
-  if (!utteranceBuf) {
-    Serial.println("failed to allocate utterance buffer from PSRAM");
+  for (int i = 0; i < 2; i++) {
+    utteranceBuf[i] = (uint8_t *)heap_caps_malloc(MIC_VAD_MAX_BYTES, MALLOC_CAP_SPIRAM);
+    if (!utteranceBuf[i]) {
+      Serial.println("failed to allocate utterance buffer from PSRAM");
+      while (true) delay(1000);
+    }
+  }
+
+  uploadQueue = xQueueCreate(1, sizeof(UploadJob));
+  if (!uploadQueue) {
+    Serial.println("failed to create upload queue");
     while (true) delay(1000);
   }
+  xTaskCreatePinnedToCore(uploadTask, "upload", 8192, nullptr, 4, nullptr, 0);
 
   if (!micInit()) {
     Serial.println("mic init failed");
@@ -185,7 +228,7 @@ void loop() {
     size_t bytesIn = n * sizeof(int16_t);
     size_t room = MIC_VAD_MAX_BYTES - utteranceLen;
     size_t toCopy = bytesIn < room ? bytesIn : room;
-    memcpy(utteranceBuf + utteranceLen, (const uint8_t *)buf, toCopy);
+    memcpy(utteranceBuf[activeBuf] + utteranceLen, (const uint8_t *)buf, toCopy);
     utteranceLen += toCopy;
 
     bool silenceTimedOut = millis() - lastLoudAt > MIC_VAD_SILENCE_MS;
@@ -197,10 +240,22 @@ void loop() {
 
       if (durationMs >= MIC_VAD_MIN_UTTERANCE_MS && utteranceLen > 0) {
         Serial.printf("speech end: %lums, %u bytes\n", durationMs, (unsigned)utteranceLen);
-        if (WiFi.status() == WL_CONNECTED) {
-          sendUtterance(utteranceBuf, utteranceLen);
-        } else {
+        int otherBuf = 1 - activeBuf;
+        if (WiFi.status() != WL_CONNECTED) {
           Serial.println("WiFi down, dropping utterance");
+        } else if (bufferBusy[otherBuf]) {
+          // The other buffer is still mid-upload from a previous
+          // utterance -- this one would have nowhere safe to go next, so
+          // it's dropped rather than risking a torn/overwritten buffer.
+          // Only happens if speech starts again within the previous
+          // upload's round trip, which the whole point of this
+          // double-buffering was to make rare, not impossible.
+          Serial.println("previous upload still in flight, dropping this utterance");
+        } else {
+          bufferBusy[activeBuf] = true;
+          UploadJob job = {activeBuf, utteranceLen};
+          xQueueSend(uploadQueue, &job, 0);
+          activeBuf = otherBuf;
         }
       } else {
         Serial.println("speech too short, dropped");

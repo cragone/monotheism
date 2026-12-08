@@ -15,15 +15,20 @@ type Config struct {
 
 	WhisperBinary    string
 	WhisperModelPath string
+	WhisperPrompt    string
 
 	UrsusBaseURL     string
 	UrsusAPIToken    string
 	UrsusStationName string
 
 	// WakeWord gates the mic -> ursus -> speaker loop: a heard utterance's
-	// transcript must contain this phrase before anything after it is
-	// treated as a question and sent to ursus. Empty disables the loop
-	// entirely (every utterance is just echoed and transcribed, as before).
+	// transcript must contain one of these phrases before anything after
+	// it is treated as a question and sent to ursus. "|"-separated so more
+	// than one phrase can match -- whisper.cpp reliably mis-transcribes
+	// "ursus" as "versus" (the common English word it sounds closest to)
+	// even with WhisperPrompt's steer, so both are accepted by default. An
+	// empty string disables the loop entirely (every utterance is just
+	// transcribed and shown in the UI, as before).
 	WakeWord string
 }
 
@@ -44,6 +49,14 @@ func Load() Config {
 
 		WhisperBinary:    getenv("WHISPER_BINARY", "whisper-cli"),
 		WhisperModelPath: getenv("WHISPER_MODEL_PATH", "/models/whisper-base.en.bin"),
+		// Primes whisper.cpp's decoder toward this exact wording (see
+		// whisper.Transcriber.Prompt's doc) -- without it, "ursus" was
+		// consistently transcribed as "versus", the common English word it
+		// sounds closest to. Its own env var, independent of WAKE_WORD
+		// below, since changing one doesn't necessarily mean changing the
+		// other (WAKE_WORD also accepts known mis-hearings directly, see
+		// its doc, as a second layer of defense against this same problem).
+		WhisperPrompt: getenv("WHISPER_PROMPT", "Ursus is a voice assistant you can talk to."),
 
 		// See URSUS.md: ursus-agent-api.charlesragone.com is super-badger's
 		// own control-plane API (station CRUD + opencode passthrough), not
@@ -57,7 +70,7 @@ func Load() Config {
 		UrsusAPIToken:    getenv("URSUS_API_TOKEN", ""),
 		UrsusStationName: getenv("URSUS_STATION_NAME", "gear-box-voice"),
 
-		WakeWord: getenv("WAKE_WORD", "ursus"),
+		WakeWord: getenv("WAKE_WORD", "ursus|versus"),
 	}
 }
 

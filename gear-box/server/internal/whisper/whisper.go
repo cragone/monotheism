@@ -32,10 +32,19 @@ const (
 type Transcriber struct {
 	Binary    string
 	ModelPath string
+
+	// Prompt is whisper-cli's own --prompt (an "initial prompt" that
+	// biases decoding toward the vocabulary/spelling it contains, same
+	// idea as OpenAI's whisper Python API's initial_prompt). Without this,
+	// an uncommon word addressed to this device -- its wake word -- tends
+	// to get autocorrected to whatever common English word it sounds
+	// closest to (confirmed: "ursus" was consistently transcribed as
+	// "versus"), which silently breaks wake-word matching entirely.
+	Prompt string
 }
 
-func New(binary, modelPath string) *Transcriber {
-	return &Transcriber{Binary: binary, ModelPath: modelPath}
+func New(binary, modelPath, prompt string) *Transcriber {
+	return &Transcriber{Binary: binary, ModelPath: modelPath, Prompt: prompt}
 }
 
 // whisperJSON mirrors whisper-cli's --output-json shape closely enough to
@@ -57,13 +66,17 @@ func (t *Transcriber) Transcribe(ctx context.Context, pcm []byte) (string, error
 	resampled := Resample(pcm, InputSampleRate, ModelSampleRate)
 	wav := wrapWAV(resampled, ModelSampleRate)
 
-	cmd := exec.CommandContext(ctx, t.Binary,
+	args := []string{
 		"-m", t.ModelPath,
 		"-f", "-",
 		"--output-json", "-of", "-",
 		"-nt", "-np",
 		"-l", "en",
-	)
+	}
+	if t.Prompt != "" {
+		args = append(args, "--prompt", t.Prompt)
+	}
+	cmd := exec.CommandContext(ctx, t.Binary, args...)
 	cmd.Stdin = bytes.NewReader(wav)
 
 	var stdout, stderr bytes.Buffer

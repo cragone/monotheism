@@ -23,7 +23,7 @@ func main() {
 
 	synth := piper.New(cfg.PiperBinary, cfg.PiperModelPath)
 	esp32Client := esp32.New(cfg.ESP32Host, cfg.ESP32APIToken)
-	transcriber := whisper.New(cfg.WhisperBinary, cfg.WhisperModelPath)
+	transcriber := whisper.New(cfg.WhisperBinary, cfg.WhisperModelPath, cfg.WhisperPrompt)
 	hub := sse.NewHub()
 	ursusClient := ursus.New(cfg.UrsusBaseURL, cfg.UrsusAPIToken, cfg.UrsusStationName)
 
