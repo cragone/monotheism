@@ -300,6 +300,39 @@ in
   networking.hostName = "ursus";
   networking.networkmanager.enable = true;
 
+  # Memory-pressure safety net. hardware-configuration.nix has no swap, so
+  # a runaway model/agent process used to hit a hard OOM and wedge the box
+  # until a power cycle.
+  #  - zram: compressed swap in RAM, fast, absorbs small spikes first.
+  #  - swapfile: real disk swap behind it for bigger spikes (priority lower
+  #    than zram, so it's only touched once zram is full).
+  #  - earlyoom: kills the biggest offender *before* the box thrashes, so
+  #    one service dies instead of the whole machine freezing. Prefers
+  #    killing llama-server/opencode over sshd/NetworkManager.
+  zramSwap = {
+    enable = true;
+    memoryPercent = 25;
+    priority = 100;
+  };
+  swapDevices = [
+    {
+      device = "/var/lib/swapfile";
+      size = 16 * 1024; # MiB; needs that much free on /
+      priority = 10;
+    }
+  ];
+  # Lean on swap only under real pressure (keeps model weights in RAM).
+  boot.kernel.sysctl."vm.swappiness" = 20;
+  services.earlyoom = {
+    enable = true;
+    freeMemThreshold = 5;  # act at <5% free RAM...
+    freeSwapThreshold = 10; # ...and <10% free swap
+    extraArgs = [
+      "--prefer" "(^|/)(llama-server|opencode.*)$"
+      "--avoid" "(^|/)(sshd|NetworkManager|systemd)$"
+    ];
+  };
+
   time.timeZone = "America/New_York";
   i18n.defaultLocale = "en_US.UTF-8";
 
